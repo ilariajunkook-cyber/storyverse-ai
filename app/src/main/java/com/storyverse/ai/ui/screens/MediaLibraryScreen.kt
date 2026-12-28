@@ -49,6 +49,7 @@ import com.storyverse.ai.data.MediaEntry
 import com.storyverse.ai.ui.AppViewModel
 import com.storyverse.ai.ui.components.ConfirmDeleteDialog
 import com.storyverse.ai.ui.components.ScreenScaffold
+import com.storyverse.ai.ui.components.VideoPreviewDialog
 import com.storyverse.ai.ui.strings.LocalStrings
 import java.io.File
 
@@ -56,6 +57,7 @@ import java.io.File
 fun MediaLibraryScreen(vm: AppViewModel) {
     val strings = LocalStrings.current
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val providers by vm.providers.collectAsStateWithLifecycle()
     val items by vm.mediaItems.collectAsStateWithLifecycle()
     val voiceState by vm.voiceState.collectAsStateWithLifecycle()
 
@@ -72,6 +74,7 @@ fun MediaLibraryScreen(vm: AppViewModel) {
     var playingPath by remember { mutableStateOf<String?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var pendingDelete by remember { mutableStateOf<MediaEntry?>(null) }
+    var previewPath by remember { mutableStateOf<String?>(null) }
 
     fun stopPlayback() {
         runCatching { player?.stop() }
@@ -111,10 +114,20 @@ fun MediaLibraryScreen(vm: AppViewModel) {
         onDispose { stopPlayback() }
     }
 
+    val activeVoice = providers.firstOrNull { it.kind == "voice" && it.isActive }
+    val usingDeviceVoice = settings.ttsSource == "device"
+    val sourceLine = when {
+        usingDeviceVoice -> strings.deviceVoiceLabel
+        activeVoice != null -> activeVoice.name + " • " + activeVoice.model + " • " + activeVoice.voice
+        else -> strings.errNoVoiceProvider
+    }
+
     val imageEntries = items.filter { it.kind == "image" }
     val audioEntries = items.filter { it.kind == "audio" }
+    val videoEntries = items.filter { it.kind == "video" }
     val imageGroups = imageEntries.groupBy { it.projectTitle }
     val audioGroups = audioEntries.groupBy { it.projectTitle }
+    val videoGroups = videoEntries.groupBy { it.projectTitle }
 
     ScreenScaffold(title = strings.tabMedia) { padding ->
         LazyColumn(
@@ -129,6 +142,11 @@ fun MediaLibraryScreen(vm: AppViewModel) {
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(strings.voiceStudioTitle, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = strings.voiceStudioSource + ": " + sourceLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (usingDeviceVoice || activeVoice != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        )
                         OutlinedTextField(
                             value = voiceText,
                             onValueChange = { voiceText = it },
@@ -158,7 +176,7 @@ fun MediaLibraryScreen(vm: AppViewModel) {
                                 Spacer(Modifier.width(8.dp))
                                 Text(strings.generatingVoice)
                             } else {
-                                Text(strings.generateVoice)
+                                Text(if (usingDeviceVoice) strings.generateVoiceDevice else strings.generateVoiceAi)
                             }
                         }
                         voiceState.error?.let { err ->
@@ -227,6 +245,31 @@ fun MediaLibraryScreen(vm: AppViewModel) {
                     }
                 }
             }
+
+            if (videoEntries.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    Text(strings.mediaVideos, style = MaterialTheme.typography.titleMedium)
+                }
+                videoGroups.forEach { (projectTitle, group) ->
+                    item {
+                        Text(
+                            text = projectTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    items(group, key = { it.path }) { entry ->
+                        VideoRow(
+                            entry = entry,
+                            stringsPreview = strings.videoPreview,
+                            stringsDelete = strings.delete,
+                            onPreview = { previewPath = entry.path },
+                            onDelete = { pendingDelete = entry }
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -238,11 +281,16 @@ fun MediaLibraryScreen(vm: AppViewModel) {
             cancelText = strings.cancel,
             onConfirm = {
                 if (playingPath == entry.path) stopPlayback()
+                if (previewPath == entry.path) previewPath = null
                 vm.deleteMedia(entry)
                 pendingDelete = null
             },
             onDismiss = { pendingDelete = null }
         )
+    }
+
+    previewPath?.let { path ->
+        VideoPreviewDialog(path = path, onDismiss = { previewPath = null })
     }
 }
 
@@ -317,6 +365,44 @@ private fun AudioRow(
             }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = strings.delete)
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoRow(
+    entry: MediaEntry,
+    stringsPreview: String,
+    stringsDelete: String,
+    onPreview: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entry.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = entry.projectTitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = onPreview) {
+                Text(stringsPreview)
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.Delete, contentDescription = stringsDelete)
             }
         }
     }

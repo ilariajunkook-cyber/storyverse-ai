@@ -36,6 +36,13 @@ fun AboutScreen() {
             )
             Text(strings.aboutBody, style = MaterialTheme.typography.bodyMedium)
             HorizontalDivider()
+            Text(strings.videoTab, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = strings.videoAboutNote,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            HorizontalDivider()
             Text(strings.comingSoonTitle, style = MaterialTheme.typography.titleMedium)
             Text(
                 text = strings.comingSoonBody,
