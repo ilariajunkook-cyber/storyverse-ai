@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -33,6 +35,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -50,15 +53,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.storyverse.ai.data.db.Project
 import com.storyverse.ai.data.db.Scene
 import com.storyverse.ai.data.db.StoryCharacter
 import com.storyverse.ai.data.db.StoryNote
 import com.storyverse.ai.ui.AppViewModel
+import com.storyverse.ai.ui.AutoDirectorState
+import com.storyverse.ai.ui.GenState
 import com.storyverse.ai.ui.ScriptGenState
 import com.storyverse.ai.ui.components.ConfirmDeleteDialog
 import com.storyverse.ai.ui.components.ScreenScaffold
@@ -66,6 +74,7 @@ import com.storyverse.ai.ui.components.SelectorField
 import com.storyverse.ai.ui.strings.LocalStrings
 import com.storyverse.ai.ui.strings.UiStrings
 import kotlinx.coroutines.delay
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,9 +82,25 @@ fun ProjectDetailScreen(vm: AppViewModel, projectId: Long, onBack: () -> Unit) {
     val strings = LocalStrings.current
     val projectFlow = remember(projectId) { vm.observeProject(projectId) }
     val project by projectFlow.collectAsStateWithLifecycle(initialValue = null)
+    val directorStates by vm.directorStates.collectAsStateWithLifecycle()
+    val directorState = directorStates[projectId]
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showDirectorDialog by remember { mutableStateOf(false) }
 
-    ScreenScaffold(title = project?.title ?: "", onBack = onBack) { padding ->
+    ScreenScaffold(
+        title = project?.title ?: "",
+        onBack = onBack,
+        actions = {
+            IconButton(onClick = {
+                showDirectorDialog = true
+                if (directorState?.running != true) {
+                    vm.runAutoDirector(projectId)
+                }
+            }) {
+                Icon(Icons.Default.PlayArrow, contentDescription = strings.autoDirector)
+            }
+        }
+    ) { padding ->
         val current = project
         if (current == null) {
             Box(
@@ -101,6 +126,89 @@ fun ProjectDetailScreen(vm: AppViewModel, projectId: Long, onBack: () -> Unit) {
             }
         }
     }
+
+    if (showDirectorDialog) {
+        AutoDirectorDialog(
+            strings = strings,
+            state = directorState,
+            onDismiss = {
+                if (directorState?.running != true) showDirectorDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun AutoDirectorDialog(
+    strings: UiStrings,
+    state: AutoDirectorState?,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.autoDirector) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (state == null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.generating)
+                    }
+                } else {
+                    state.steps.forEach { step ->
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = step.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = strings.directorStatusLabel(step.status),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = when (step.status) {
+                                        "error" -> MaterialTheme.colorScheme.error
+                                        "done", "running" -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            if (step.detail.isNotBlank()) {
+                                Text(
+                                    text = step.detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (step.status == "error") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (state.running) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.statusRunning, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (state.error != null && state.steps.none { it.status == "error" }) {
+                        Text(
+                            text = state.error,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (state?.running != true) {
+                TextButton(onClick = onDismiss) { Text(strings.close) }
+            }
+        }
+    )
 }
 
 @Composable
@@ -530,63 +638,82 @@ private fun NoteDialog(
 private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
     val flow = remember(project.id) { vm.observeScenes(project.id) }
     val sceneList by flow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val genStates by vm.sceneGenStates.collectAsStateWithLifecycle()
+    val genState = genStates[project.id] ?: GenState()
+    val imageStates by vm.sceneImageStates.collectAsStateWithLifecycle()
+    val audioStates by vm.sceneAudioStates.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Scene?>(null) }
     var pendingDelete by remember { mutableStateOf<Scene?>(null) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (sceneList.isEmpty()) {
-            Text(
-                text = strings.scenesEmpty,
-                modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = { vm.generateScenes(project) },
+                enabled = !genState.generating,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                items(sceneList, key = { it.id }) { s ->
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = strings.sceneWord + " " + s.orderIndex + " — " + s.title,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = strings.sceneStatusLabel(s.status),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                if (s.description.isNotBlank()) {
-                                    Text(
-                                        text = s.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            IconButton(onClick = { editing = s }) {
-                                Icon(Icons.Default.Edit, contentDescription = strings.edit)
-                            }
-                            IconButton(onClick = { pendingDelete = s }) {
-                                Icon(Icons.Default.Delete, contentDescription = strings.delete)
-                            }
-                        }
+                if (genState.generating) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.generatingScenes)
+                } else {
+                    Text(strings.generateScenes)
+                }
+            }
+            genState.error?.let { err ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = err,
+                        modifier = Modifier.padding(10.dp),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+            genState.message?.let { msg ->
+                Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (sceneList.isEmpty()) {
+                Text(
+                    text = strings.scenesEmpty,
+                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(sceneList, key = { it.id }) { s ->
+                        SceneCard(
+                            vm = vm,
+                            project = project,
+                            scene = s,
+                            strings = strings,
+                            imageState = imageStates[s.id] ?: GenState(),
+                            audioState = audioStates[s.id] ?: GenState(),
+                            onEdit = { editing = s },
+                            onDelete = { pendingDelete = s }
+                        )
                     }
                 }
             }
-        }
-        FloatingActionButton(
-            onClick = { showAdd = true },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
-        ) {
-            Icon(Icons.Default.Add, contentDescription = strings.addScene)
+            FloatingActionButton(
+                onClick = { showAdd = true },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = strings.addScene)
+            }
         }
     }
 
@@ -600,11 +727,19 @@ private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
                     showAdd = false
                     editing = null
                 },
-                onSave = { title, description, status ->
+                onSave = { title, description, visualPrompt, dialogue, status ->
                     if (existing == null) {
-                        vm.addScene(project.id, title, description, status)
+                        vm.addScene(project.id, title, description, status, visualPrompt, dialogue)
                     } else {
-                        vm.updateScene(existing.copy(title = title, description = description, status = status))
+                        vm.updateScene(
+                            existing.copy(
+                                title = title,
+                                description = description,
+                                visualPrompt = visualPrompt,
+                                dialogue = dialogue,
+                                status = status
+                            )
+                        )
                     }
                     showAdd = false
                     editing = null
@@ -629,14 +764,134 @@ private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
 }
 
 @Composable
+private fun SceneCard(
+    vm: AppViewModel,
+    project: Project,
+    scene: Scene,
+    strings: UiStrings,
+    imageState: GenState,
+    audioState: GenState,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = strings.sceneWord + " " + scene.orderIndex + " — " + scene.title,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = strings.sceneStatusLabel(scene.status),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(onClick = onEdit) {
+                    Icon(Icons.Default.Edit, contentDescription = strings.edit)
+                }
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = strings.delete)
+                }
+            }
+            if (scene.description.isNotBlank()) {
+                Text(
+                    text = scene.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (scene.dialogue.isNotBlank()) {
+                Text(
+                    text = strings.sceneDialogue + ": " + scene.dialogue,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            if (scene.imagePath.isNotBlank()) {
+                val file = remember(scene.imagePath) { File(scene.imagePath) }
+                if (file.exists()) {
+                    AsyncImage(
+                        model = file,
+                        contentDescription = scene.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { vm.generateImageForScene(project, scene) },
+                    enabled = !imageState.generating,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (imageState.generating) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.generatingImage, maxLines = 1)
+                    } else {
+                        Text(strings.generateImage, maxLines = 1)
+                    }
+                }
+                if (scene.dialogue.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { vm.generateAudioForScene(project, scene) },
+                        enabled = !audioState.generating,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (audioState.generating) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.generatingVoice, maxLines = 1)
+                        } else {
+                            Text(strings.generateVoice, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            imageState.error?.let { err ->
+                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            imageState.message?.let { msg ->
+                Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            }
+            audioState.error?.let { err ->
+                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            audioState.message?.let { msg ->
+                Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            }
+            if (scene.audioPath.isNotBlank() && File(scene.audioPath).exists()) {
+                Text(
+                    text = strings.mediaAudio + ": " + File(scene.audioPath).name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SceneDialog(
     strings: UiStrings,
     existing: Scene?,
     onDismiss: () -> Unit,
-    onSave: (String, String, String) -> Unit
+    onSave: (String, String, String, String, String) -> Unit
 ) {
     var title by remember { mutableStateOf(existing?.title ?: "") }
     var description by remember { mutableStateOf(existing?.description ?: "") }
+    var visualPrompt by remember { mutableStateOf(existing?.visualPrompt ?: "") }
+    var dialogue by remember { mutableStateOf(existing?.dialogue ?: "") }
     var status by remember { mutableStateOf(existing?.status ?: "draft") }
     val statusOptions = listOf(
         "draft" to strings.statusDraft,
@@ -666,6 +921,20 @@ private fun SceneDialog(
                     minLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = visualPrompt,
+                    onValueChange = { visualPrompt = it },
+                    label = { Text(strings.sceneVisualPrompt) },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = dialogue,
+                    onValueChange = { dialogue = it },
+                    label = { Text(strings.sceneDialogue) },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 SelectorField(
                     label = strings.fieldKind,
                     selectedText = strings.sceneStatusLabel(status),
@@ -677,7 +946,7 @@ private fun SceneDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(title, description, status) },
+                onClick = { onSave(title, description, visualPrompt, dialogue, status) },
                 enabled = title.isNotBlank()
             ) {
                 Text(strings.save)

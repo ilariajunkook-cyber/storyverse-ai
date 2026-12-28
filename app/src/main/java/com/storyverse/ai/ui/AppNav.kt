@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -29,6 +30,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.storyverse.ai.ui.screens.AboutScreen
 import com.storyverse.ai.ui.screens.DashboardScreen
+import com.storyverse.ai.ui.screens.MediaLibraryScreen
 import com.storyverse.ai.ui.screens.ProjectDetailScreen
 import com.storyverse.ai.ui.screens.SettingsScreen
 import com.storyverse.ai.ui.strings.LocalStrings
@@ -72,6 +74,18 @@ fun StoryVerseApp(vm: AppViewModel = viewModel()) {
                             label = { Text(strings.tabProjects) }
                         )
                         NavigationBarItem(
+                            selected = route == "media",
+                            onClick = {
+                                nav.navigate("media") {
+                                    popUpTo(nav.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = { Icon(Icons.Default.List, contentDescription = null) },
+                            label = { Text(strings.tabMedia) }
+                        )
+                        NavigationBarItem(
                             selected = route == "settings",
                             onClick = {
                                 nav.navigate("settings") {
@@ -112,6 +126,9 @@ fun StoryVerseApp(vm: AppViewModel = viewModel()) {
                     ) { entry ->
                         val id = entry.arguments?.getLong("id") ?: 0L
                         ProjectDetailScreen(vm = vm, projectId = id, onBack = { nav.popBackStack() })
+                    }
+                    composable("media") {
+                        MediaLibraryScreen(vm = vm)
                     }
                     composable("settings") {
                         SettingsScreen(vm = vm)
