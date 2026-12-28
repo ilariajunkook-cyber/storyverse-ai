@@ -1,0 +1,83 @@
+package com.storyverse.ai.data.db
+
+import androidx.room.Dao
+import androidx.room.Delete
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ProjectDao {
+    @Query("SELECT * FROM projects ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<Project>>
+
+    @Query("SELECT * FROM projects WHERE id = :id")
+    fun observeById(id: Long): Flow<Project?>
+
+    @Query("SELECT * FROM projects WHERE id = :id")
+    suspend fun getById(id: Long): Project?
+
+    @Insert
+    suspend fun insert(project: Project): Long
+
+    @Update
+    suspend fun update(project: Project)
+
+    @Delete
+    suspend fun delete(project: Project)
+
+    @Query("UPDATE projects SET script = :script, updatedAt = :now WHERE id = :id")
+    suspend fun updateScript(id: Long, script: String, now: Long)
+}
+
+@Dao
+interface CharacterDao {
+    @Query("SELECT * FROM characters WHERE projectId = :projectId ORDER BY createdAt ASC")
+    fun observeForProject(projectId: Long): Flow<List<StoryCharacter>>
+
+    @Query("SELECT * FROM characters WHERE projectId = :projectId ORDER BY createdAt ASC")
+    suspend fun listForProject(projectId: Long): List<StoryCharacter>
+
+    @Insert
+    suspend fun insert(item: StoryCharacter): Long
+
+    @Update
+    suspend fun update(item: StoryCharacter)
+
+    @Delete
+    suspend fun delete(item: StoryCharacter)
+}
+
+@Dao
+interface StoryNoteDao {
+    @Query("SELECT * FROM story_notes WHERE projectId = :projectId ORDER BY createdAt DESC")
+    fun observeForProject(projectId: Long): Flow<List<StoryNote>>
+
+    @Query("SELECT * FROM story_notes WHERE projectId = :projectId ORDER BY createdAt ASC")
+    suspend fun listForProject(projectId: Long): List<StoryNote>
+
+    @Insert
+    suspend fun insert(item: StoryNote): Long
+
+    @Delete
+    suspend fun delete(item: StoryNote)
+}
+
+@Dao
+interface SceneDao {
+    @Query("SELECT * FROM scenes WHERE projectId = :projectId ORDER BY orderIndex ASC")
+    fun observeForProject(projectId: Long): Flow<List<Scene>>
+
+    @Query("SELECT COALESCE(MAX(orderIndex), 0) FROM scenes WHERE projectId = :projectId")
+    suspend fun maxOrder(projectId: Long): Int
+
+    @Insert
+    suspend fun insert(item: Scene): Long
+
+    @Update
+    suspend fun update(item: Scene)
+
+    @Delete
+    suspend fun delete(item: Scene)
+}

@@ -51,6 +51,7 @@ data class StoryCharacter(
         )
     ],
     indices = [Index("projectId")]
+)
 data class StoryNote(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val projectId: Long,
@@ -70,6 +71,7 @@ data class StoryNote(
         )
     ],
     indices = [Index("projectId")]
+)
 data class Scene(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val projectId: Long,
