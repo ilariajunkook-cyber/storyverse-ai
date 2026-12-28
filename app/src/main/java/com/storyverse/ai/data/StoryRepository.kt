@@ -117,8 +117,6 @@ class StoryRepository(private val db: AppDatabase) {
         scenes.clearAudioPath(path)
     }
 
-    fun observeProviders(): Flow<List<ProviderProfile>> = providers.observeAll()
-
     suspend fun providerCount(): Int = providers.count()
     suspend fun listProviders(kind: String): List<ProviderProfile> = providers.listByKind(kind)
     suspend fun getProvider(id: Long): ProviderProfile? = providers.getById(id)

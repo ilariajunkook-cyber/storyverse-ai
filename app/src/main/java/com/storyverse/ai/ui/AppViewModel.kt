@@ -4,23 +4,39 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.storyverse.ai.StoryVerseApp
+import com.storyverse.ai.data.MediaEntry
 import com.storyverse.ai.data.ai.AiException
 import com.storyverse.ai.data.ai.ApiMessage
+import com.storyverse.ai.data.ai.ImageException
+import com.storyverse.ai.data.ai.SceneParseException
+import com.storyverse.ai.data.ai.ScenePrompt
 import com.storyverse.ai.data.ai.ScriptPrompt
+import com.storyverse.ai.data.ai.isLocalEndpoint
+import com.storyverse.ai.data.ai.isProviderReady
 import com.storyverse.ai.data.db.Project
+import com.storyverse.ai.data.db.ProviderProfile
 import com.storyverse.ai.data.db.Scene
 import com.storyverse.ai.data.db.StoryCharacter
 import com.storyverse.ai.data.db.StoryNote
 import com.storyverse.ai.data.prefs.AppSettings
+import com.storyverse.ai.data.prefs.DEFAULT_PROVIDER_NAME
+import com.storyverse.ai.data.prefs.SecretBox
+import com.storyverse.ai.data.voice.VoiceException
+import com.storyverse.ai.data.voice.VoiceStudio
+import com.storyverse.ai.ui.strings.UiStrings
 import com.storyverse.ai.ui.strings.stringsFor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class ScriptGenState(
     val generating: Boolean = false,
@@ -30,11 +46,32 @@ data class ScriptGenState(
 
 data class TestResult(val ok: Boolean, val message: String)
 
+data class GenState(
+    val generating: Boolean = false,
+    val error: String? = null,
+    val message: String? = null
+)
+
+data class DirectorStep(
+    val label: String,
+    val status: String = "pending",
+    val detail: String = ""
+)
+
+data class AutoDirectorState(
+    val running: Boolean = false,
+    val steps: List<DirectorStep> = emptyList(),
+    val error: String? = null,
+    val finished: Boolean = false
+)
+
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val container = app as StoryVerseApp
     private val repo = container.repository
     private val store = container.settingsStore
     private val ai = container.aiClient
+    private val imageGen = container.imageGenerator
+    private val appContext: Application = app
 
     val settings: StateFlow<AppSettings> = store.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
@@ -42,8 +79,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val projects: StateFlow<List<Project>> = repo.observeProjects()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val providers: StateFlow<List<ProviderProfile>> = repo.observeProviders()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val _scriptStates = MutableStateFlow<Map<Long, ScriptGenState>>(emptyMap())
     val scriptStates: StateFlow<Map<Long, ScriptGenState>> = _scriptStates.asStateFlow()
+
+    private val _sceneGenStates = MutableStateFlow<Map<Long, GenState>>(emptyMap())
+    val sceneGenStates: StateFlow<Map<Long, GenState>> = _sceneGenStates.asStateFlow()
+
+    private val _sceneImageStates = MutableStateFlow<Map<Long, GenState>>(emptyMap())
+    val sceneImageStates: StateFlow<Map<Long, GenState>> = _sceneImageStates.asStateFlow()
+
+    private val _sceneAudioStates = MutableStateFlow<Map<Long, GenState>>(emptyMap())
+    val sceneAudioStates: StateFlow<Map<Long, GenState>> = _sceneAudioStates.asStateFlow()
+
+    private val _voiceState = MutableStateFlow(GenState())
+    val voiceState: StateFlow<GenState> = _voiceState.asStateFlow()
+
+    private val _directorStates = MutableStateFlow<Map<Long, AutoDirectorState>>(emptyMap())
+    val directorStates: StateFlow<Map<Long, AutoDirectorState>> = _directorStates.asStateFlow()
+
+    private val _mediaItems = MutableStateFlow<List<MediaEntry>>(emptyList())
+    val mediaItems: StateFlow<List<MediaEntry>> = _mediaItems.asStateFlow()
 
     private val _testing = MutableStateFlow(false)
     val testing: StateFlow<Boolean> = _testing.asStateFlow()
@@ -53,6 +111,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _providerSaved = MutableStateFlow(false)
     val providerSaved: StateFlow<Boolean> = _providerSaved.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            if (repo.providerCount() == 0) {
+                val legacy = store.settings.first()
+                repo.saveProvider(
+                    id = 0L,
+                    name = legacy.providerName.ifBlank { DEFAULT_PROVIDER_NAME },
+                    baseUrl = legacy.baseUrl,
+                    model = legacy.model,
+                    apiKey = legacy.apiKey,
+                    kind = "text"
+                )
+            }
+        }
+    }
 
     fun observeProject(id: Long): Flow<Project?> = repo.observeProject(id)
     fun observeCharacters(projectId: Long): Flow<List<StoryCharacter>> = repo.observeCharacters(projectId)
@@ -64,7 +138,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteProject(project: Project) {
-        viewModelScope.launch { repo.deleteProject(project) }
+        viewModelScope.launch {
+            repo.deleteProject(project)
+            withContext(Dispatchers.IO) {
+                File(appContext.filesDir, "images/${project.id}").deleteRecursively()
+                File(appContext.filesDir, "audio/${project.id}").deleteRecursively()
+            }
+            refreshMedia()
+        }
     }
 
     fun addCharacter(projectId: Long, name: String, description: String, appearance: String, notes: String) {
@@ -96,7 +177,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteScene(item: Scene) {
-        viewModelScope.launch { repo.deleteScene(item) }
+        viewModelScope.launch {
+            repo.deleteScene(item)
+            withContext(Dispatchers.IO) {
+                if (item.imagePath.isNotBlank()) File(item.imagePath).delete()
+                if (item.audioPath.isNotBlank()) File(item.audioPath).delete()
+            }
+            refreshMedia()
+        }
     }
 
     fun setLanguage(lang: String) {
@@ -107,9 +195,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { store.setTheme(mode) }
     }
 
-    fun saveProvider(providerName: String, baseUrl: String, model: String, apiKey: String) {
+    fun setImageSource(source: String) {
+        viewModelScope.launch { store.setImageSource(source) }
+    }
+
+    fun saveProviderProfile(id: Long, name: String, baseUrl: String, model: String, apiKey: String, kind: String) {
         viewModelScope.launch {
-            store.saveProvider(providerName, baseUrl, model, apiKey)
+            repo.saveProvider(id, name, baseUrl, model, apiKey, kind)
             _providerSaved.value = true
         }
     }
@@ -118,30 +210,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _providerSaved.value = false
     }
 
-    fun testConnection(providerName: String, baseUrl: String, model: String, apiKey: String) {
+    fun setActiveProvider(id: Long) {
+        viewModelScope.launch { repo.setActiveProvider(id) }
+    }
+
+    fun deleteProvider(profile: ProviderProfile) {
+        viewModelScope.launch { repo.deleteProvider(profile) }
+    }
+
+    fun testActiveTextProvider() {
         if (_testing.value) return
         val current = settings.value
         val ui = stringsFor(current.language)
-        val candidate = AppSettings(
-            providerName = providerName.trim(),
-            baseUrl = baseUrl.trim().trimEnd('/'),
-            model = model.trim(),
-            apiKey = apiKey.trim(),
-            language = current.language,
-            themeMode = current.themeMode
-        )
-        if (!candidate.isProviderReady) {
-            _testResult.value = TestResult(false, ui.errNoProvider)
-            return
-        }
         _testing.value = true
         _testResult.value = null
         viewModelScope.launch {
             try {
-                store.saveProvider(providerName, baseUrl, model, apiKey)
-                _providerSaved.value = true
+                val provider = repo.getActiveProvider("text")
+                if (provider == null || !isProviderReady(provider)) {
+                    _testResult.value = TestResult(false, ui.errNoProvider)
+                    return@launch
+                }
                 val reply = ai.chat(
-                    settings = candidate,
+                    provider = provider,
                     messages = listOf(ApiMessage("user", "Reply with the single word: OK")),
                     maxTokens = 16,
                     temperature = 0.2
@@ -157,37 +248,342 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun generateScript(project: Project) {
         if (_scriptStates.value[project.id]?.generating == true) return
-        val current = settings.value
-        val ui = stringsFor(current.language)
-        if (!current.isProviderReady) {
-            _scriptStates.update { it + (project.id to ScriptGenState(error = ui.errNoProvider)) }
-            return
-        }
+        val ui = stringsFor(settings.value.language)
         _scriptStates.update { it + (project.id to ScriptGenState(generating = true)) }
         viewModelScope.launch {
             try {
-                val fresh = repo.getProject(project.id) ?: project
-                val chars = repo.listCharacters(project.id)
-                val notes = repo.listNotes(project.id)
-                val characterLines = chars.map { c ->
-                    listOf(c.name, c.description, c.appearance, c.notes)
-                        .filter { it.isNotBlank() }
-                        .joinToString(" — ")
-                }
-                val memoryLines = notes.map { n -> ui.noteKindLabel(n.kind) + ": " + n.content }
-                val messages = ScriptPrompt.buildMessages(fresh, characterLines, memoryLines)
-                val result = ai.chat(current, messages, maxTokens = 3000, temperature = 0.8)
-                repo.saveScript(project.id, result)
+                runScriptGeneration(project.id, ui)
                 _scriptStates.update { it + (project.id to ScriptGenState(message = ui.scriptDone)) }
-            } catch (e: AiException) {
-                _scriptStates.update {
-                    it + (project.id to ScriptGenState(error = ui.errAi + " " + (e.message ?: "")))
-                }
             } catch (e: Exception) {
                 _scriptStates.update {
                     it + (project.id to ScriptGenState(error = ui.errAi + " " + (e.message ?: e.javaClass.simpleName)))
                 }
             }
+        }
+    }
+
+    private suspend fun runScriptGeneration(projectId: Long, ui: UiStrings): String {
+        val provider = repo.getActiveProvider("text")
+        if (provider == null || !isProviderReady(provider)) throw AiException(ui.errNoProvider)
+        val fresh = repo.getProject(projectId) ?: throw AiException("project not found")
+        val chars = repo.listCharacters(projectId)
+        val notes = repo.listNotes(projectId)
+        val characterLines = chars.map { c ->
+            listOf(c.name, c.description, c.appearance, c.notes)
+                .filter { it.isNotBlank() }
+                .joinToString(" — ")
+        }
+        val memoryLines = notes.map { n -> ui.noteKindLabel(n.kind) + ": " + n.content }
+        val messages = ScriptPrompt.buildMessages(fresh, characterLines, memoryLines)
+        val result = ai.chat(provider, messages, maxTokens = 3000, temperature = 0.8)
+        repo.saveScript(projectId, result)
+        return result
+    }
+
+    fun generateScenes(project: Project) {
+        if (_sceneGenStates.value[project.id]?.generating == true) return
+        val ui = stringsFor(settings.value.language)
+        if (project.script.isBlank()) {
+            _sceneGenStates.update { it + (project.id to GenState(error = ui.errNoScript)) }
+            return
+        }
+        _sceneGenStates.update { it + (project.id to GenState(generating = true)) }
+        viewModelScope.launch {
+            try {
+                runSceneGeneration(project.id, ui)
+                _sceneGenStates.update { it + (project.id to GenState(message = ui.scenesDone)) }
+            } catch (e: SceneParseException) {
+                _sceneGenStates.update {
+                    it + (project.id to GenState(error = ui.errScenesParse + " " + (e.message ?: "")))
+                }
+            } catch (e: Exception) {
+                _sceneGenStates.update {
+                    it + (project.id to GenState(error = ui.errAi + " " + (e.message ?: e.javaClass.simpleName)))
+                }
+            }
+        }
+    }
+
+    private suspend fun runSceneGeneration(projectId: Long, ui: UiStrings) {
+        val provider = repo.getActiveProvider("text")
+        if (provider == null || !isProviderReady(provider)) throw AiException(ui.errNoProvider)
+        val fresh = repo.getProject(projectId) ?: throw AiException("project not found")
+        if (fresh.script.isBlank()) throw AiException(ui.errNoScript)
+        val raw = ai.chat(provider, ScenePrompt.buildMessages(fresh), maxTokens = 3500, temperature = 0.4)
+        val drafts = ScenePrompt.parseSceneDrafts(raw)
+        repo.addGeneratedScenes(projectId, drafts)
+    }
+
+    private fun scenePromptFor(project: Project, scene: Scene): String {
+        val base = scene.visualPrompt.ifBlank { scene.description }.ifBlank { scene.title }
+        val style = project.style.trim()
+        return if (style.isNotBlank()) "$base, $style" else base
+    }
+
+    fun generateImageForScene(project: Project, scene: Scene) {
+        if (_sceneImageStates.value[scene.id]?.generating == true) return
+        val ui = stringsFor(settings.value.language)
+        _sceneImageStates.update { it + (scene.id to GenState(generating = true)) }
+        viewModelScope.launch {
+            try {
+                runImageGeneration(project, scene, ui)
+                _sceneImageStates.update { it + (scene.id to GenState(message = ui.imageDone)) }
+                refreshMedia()
+            } catch (e: Exception) {
+                _sceneImageStates.update {
+                    it + (scene.id to GenState(error = ui.errImage + " " + (e.message ?: e.javaClass.simpleName)))
+                }
+            }
+        }
+    }
+
+    private suspend fun runImageGeneration(project: Project, scene: Scene, ui: UiStrings) {
+        val outFile = File(appContext.filesDir, "images/${project.id}/scene_${scene.orderIndex}.png")
+        val prompt = scenePromptFor(project, scene)
+        if (prompt.isBlank()) throw ImageException("empty prompt")
+        if (settings.value.imageSource == "provider") {
+            val provider = repo.getActiveProvider("image")
+            if (provider == null || provider.baseUrl.isBlank() || provider.model.isBlank()) {
+                throw ImageException(ui.errNoActiveImage)
+            }
+            val key = SecretBox.decrypt(provider.apiKeyEnc).trim()
+            if (key.isBlank() && !isLocalEndpoint(provider.baseUrl)) {
+                throw ImageException(ui.errNoActiveImage)
+            }
+            imageGen.generateWithProvider(provider, prompt, outFile)
+        } else {
+            imageGen.generatePollinations(prompt, outFile)
+        }
+        val latest = repo.getScene(scene.id) ?: scene
+        repo.updateScene(latest.copy(imagePath = outFile.absolutePath))
+    }
+
+    fun generateAudioForScene(project: Project, scene: Scene) {
+        if (_sceneAudioStates.value[scene.id]?.generating == true) return
+        val ui = stringsFor(settings.value.language)
+        val text = scene.dialogue.trim()
+        if (text.isEmpty()) {
+            _sceneAudioStates.update { it + (scene.id to GenState(error = ui.errNoDialogue)) }
+            return
+        }
+        _sceneAudioStates.update { it + (scene.id to GenState(generating = true)) }
+        viewModelScope.launch {
+            try {
+                val outFile = File(appContext.filesDir, "audio/${project.id}/scene_${scene.orderIndex}.wav")
+                val lang = if (project.language.startsWith("en")) "en" else "ar"
+                VoiceStudio.synthesize(appContext, text, lang, outFile)
+                val latest = repo.getScene(scene.id) ?: scene
+                repo.updateScene(latest.copy(audioPath = outFile.absolutePath))
+                _sceneAudioStates.update { it + (scene.id to GenState(message = ui.voiceDone)) }
+                refreshMedia()
+            } catch (e: VoiceException) {
+                _sceneAudioStates.update { it + (scene.id to GenState(error = voiceErrorMessage(e, ui))) }
+            } catch (e: Exception) {
+                _sceneAudioStates.update {
+                    it + (scene.id to GenState(error = ui.errVoice + " " + (e.message ?: e.javaClass.simpleName)))
+                }
+            }
+        }
+    }
+
+    fun generateVoiceText(text: String, language: String) {
+        if (_voiceState.value.generating) return
+        val ui = stringsFor(settings.value.language)
+        if (text.isBlank()) {
+            _voiceState.value = GenState(error = ui.errVoiceEmpty)
+            return
+        }
+        _voiceState.value = GenState(generating = true)
+        viewModelScope.launch {
+            try {
+                val outFile = File(appContext.filesDir, "audio/studio/voice_${System.currentTimeMillis()}.wav")
+                VoiceStudio.synthesize(appContext, text.trim(), language, outFile)
+                _voiceState.value = GenState(message = ui.voiceDone)
+                refreshMedia()
+            } catch (e: VoiceException) {
+                _voiceState.value = GenState(error = voiceErrorMessage(e, ui))
+            } catch (e: Exception) {
+                _voiceState.value = GenState(error = ui.errVoice + " " + (e.message ?: e.javaClass.simpleName))
+            }
+        }
+    }
+
+    private fun voiceErrorMessage(e: Exception, ui: UiStrings): String = when (e.message) {
+        "tts_init_failed" -> ui.errTtsInit
+        "missing_arabic" -> ui.errTtsArabicMissing
+        "missing_english" -> ui.errTtsEnglishMissing
+        "empty_text" -> ui.errVoiceEmpty
+        "empty_audio", "synth_failed", "synth_start_failed" -> ui.errVoice
+        else -> ui.errVoice + " " + (e.message ?: e.javaClass.simpleName)
+    }
+
+    fun runAutoDirector(projectId: Long) {
+        if (_directorStates.value[projectId]?.running == true) return
+        val ui = stringsFor(settings.value.language)
+        val initialSteps = listOf(
+            DirectorStep(ui.stepScript, "pending"),
+            DirectorStep(ui.stepScenes, "pending"),
+            DirectorStep(ui.stepImages, "pending"),
+            DirectorStep(ui.stepAudio, "pending")
+        )
+        _directorStates.update { it + (projectId to AutoDirectorState(running = true, steps = initialSteps)) }
+        viewModelScope.launch {
+            fun setStep(index: Int, status: String, detail: String = "") {
+                _directorStates.update { map ->
+                    val cur = map[projectId] ?: return@update map
+                    val steps = cur.steps.toMutableList()
+                    if (index < steps.size) steps[index] = steps[index].copy(status = status, detail = detail)
+                    map + (projectId to cur.copy(steps = steps))
+                }
+            }
+
+            try {
+                var project = repo.getProject(projectId) ?: throw AiException("project not found")
+
+                setStep(0, "running")
+                if (project.script.isBlank()) {
+                    runScriptGeneration(projectId, ui)
+                    setStep(0, "done")
+                    project = repo.getProject(projectId) ?: project
+                } else {
+                    setStep(0, "skipped")
+                }
+
+                setStep(1, "running")
+                var scenes = repo.listScenes(projectId)
+                if (scenes.isEmpty()) {
+                    val fresh = repo.getProject(projectId) ?: project
+                    if (fresh.script.isBlank()) throw AiException(ui.errNoScript)
+                    runSceneGeneration(projectId, ui)
+                    scenes = repo.listScenes(projectId)
+                    setStep(1, "done", scenes.size.toString())
+                } else {
+                    setStep(1, "skipped", scenes.size.toString())
+                }
+                if (scenes.isEmpty()) throw AiException(ui.errScenesParse)
+
+                setStep(2, "running", "0/${scenes.size}")
+                var doneImages = 0
+                for (scene in scenes) {
+                    val expected = File(appContext.filesDir, "images/$projectId/scene_${scene.orderIndex}.png")
+                    if (scene.imagePath.isNotBlank() && File(scene.imagePath).exists()) {
+                        doneImages++
+                    } else if (expected.exists()) {
+                        repo.updateScene(scene.copy(imagePath = expected.absolutePath))
+                        doneImages++
+                    } else {
+                        runImageGeneration(project, scene, ui)
+                        doneImages++
+                    }
+                    setStep(2, "running", "$doneImages/${scenes.size}")
+                }
+                setStep(2, "done", "$doneImages/${scenes.size}")
+
+                val withDialogue = scenes.filter { it.dialogue.isNotBlank() }
+                if (withDialogue.isEmpty()) {
+                    setStep(3, "skipped", ui.stepNoDialogue)
+                } else {
+                    setStep(3, "running", "0/${withDialogue.size}")
+                    var doneAudio = 0
+                    var skippedReason: String? = null
+                    for (scene in withDialogue) {
+                        val outFile = File(appContext.filesDir, "audio/$projectId/scene_${scene.orderIndex}.wav")
+                        if (scene.audioPath.isNotBlank() && File(scene.audioPath).exists()) {
+                            doneAudio++
+                        } else {
+                            val lang = if (project.language.startsWith("en")) "en" else "ar"
+                            try {
+                                VoiceStudio.synthesize(appContext, scene.dialogue.trim(), lang, outFile)
+                                val latest = repo.getScene(scene.id) ?: scene
+                                repo.updateScene(latest.copy(audioPath = outFile.absolutePath))
+                                doneAudio++
+                            } catch (e: VoiceException) {
+                                val code = e.message ?: ""
+                                if (code == "missing_arabic" || code == "missing_english" || code == "tts_init_failed" || code == "empty_audio") {
+                                    skippedReason = voiceErrorMessage(e, ui)
+                                    break
+                                } else {
+                                    throw e
+                                }
+                            }
+                        }
+                        setStep(3, "running", "$doneAudio/${withDialogue.size}")
+                    }
+                    if (skippedReason != null) {
+                        setStep(3, "skipped", skippedReason!!)
+                    } else {
+                        setStep(3, "done", "$doneAudio/${withDialogue.size}")
+                    }
+                }
+
+                refreshMedia()
+                _directorStates.update { map ->
+                    val cur = map[projectId] ?: return@update map
+                    map + (projectId to cur.copy(running = false, finished = true))
+                }
+            } catch (e: Exception) {
+                val failure = when (e) {
+                    is ImageException -> ui.errImage + " " + (e.message ?: "")
+                    is VoiceException -> voiceErrorMessage(e, ui)
+                    is SceneParseException -> ui.errScenesParse + " " + (e.message ?: "")
+                    else -> ui.errAi + " " + (e.message ?: e.javaClass.simpleName)
+                }
+                _directorStates.update { map ->
+                    val cur = map[projectId] ?: return@update map
+                    val steps = cur.steps.map {
+                        if (it.status == "running") it.copy(status = "error", detail = failure) else it
+                    }
+                    map + (projectId to cur.copy(running = false, finished = true, steps = steps, error = failure))
+                }
+                refreshMedia()
+            }
+        }
+    }
+
+    fun refreshMedia() {
+        viewModelScope.launch {
+            val ui = stringsFor(settings.value.language)
+            val items = withContext(Dispatchers.IO) {
+                val projectsById = repo.listProjects().associateBy { it.id }
+                val result = mutableListOf<MediaEntry>()
+                val imagesRoot = File(appContext.filesDir, "images")
+                imagesRoot.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
+                    val pid = dir.name.toLongOrNull()
+                    val title = if (pid != null) (projectsById[pid]?.title ?: dir.name) else dir.name
+                    dir.listFiles()?.filter { it.isFile }?.forEach { f ->
+                        result.add(MediaEntry(f.absolutePath, f.name, "image", pid, title, f.lastModified()))
+                    }
+                }
+                val audioRoot = File(appContext.filesDir, "audio")
+                audioRoot.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
+                    val pid = dir.name.toLongOrNull()
+                    val title = when {
+                        pid != null -> projectsById[pid]?.title ?: dir.name
+                        dir.name == "studio" -> ui.voiceStudioTitle
+                        else -> dir.name
+                    }
+                    dir.listFiles()?.filter { it.isFile }?.forEach { f ->
+                        result.add(MediaEntry(f.absolutePath, f.name, "audio", pid, title, f.lastModified()))
+                    }
+                }
+                result.sortedByDescending { it.modifiedAt }
+            }
+            _mediaItems.value = items
+        }
+    }
+
+    fun deleteMedia(entry: MediaEntry) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val f = File(entry.path)
+                if (f.exists()) f.delete()
+                val parent = f.parentFile
+                if (parent != null && parent.isDirectory && parent.listFiles()?.isEmpty() == true) {
+                    parent.delete()
+                }
+            }
+            repo.clearMediaPath(entry.path)
+            refreshMedia()
         }
     }
 }

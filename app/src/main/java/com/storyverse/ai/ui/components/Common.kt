@@ -3,6 +3,7 @@ package com.storyverse.ai.ui.components
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
@@ -34,6 +35,7 @@ import com.storyverse.ai.ui.strings.LocalStrings
 fun ScreenScaffold(
     title: String,
     onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
     floatingActionButton: (@Composable () -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit
 ) {
@@ -49,7 +51,8 @@ fun ScreenScaffold(
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back)
                         }
                     }
-                }
+                },
+                actions = actions
             )
         },
         floatingActionButton = { floatingActionButton?.invoke() },
