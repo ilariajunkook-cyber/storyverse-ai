@@ -21,8 +21,13 @@ import com.storyverse.ai.data.db.StoryNote
 import com.storyverse.ai.data.prefs.AppSettings
 import com.storyverse.ai.data.prefs.DEFAULT_PROVIDER_NAME
 import com.storyverse.ai.data.prefs.SecretBox
+import com.storyverse.ai.data.video.VideoComposer
+import com.storyverse.ai.data.video.VideoException
+import com.storyverse.ai.data.voice.DialogueParser
+import com.storyverse.ai.data.voice.TtsException
 import com.storyverse.ai.data.voice.VoiceException
 import com.storyverse.ai.data.voice.VoiceStudio
+import com.storyverse.ai.data.voice.WavUtils
 import com.storyverse.ai.ui.strings.UiStrings
 import com.storyverse.ai.ui.strings.stringsFor
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +57,22 @@ data class GenState(
     val message: String? = null
 )
 
+data class VoiceTestState(
+    val testing: Boolean = false,
+    val ok: Boolean? = null,
+    val message: String? = null,
+    val filePath: String? = null
+)
+
+data class VideoExportState(
+    val exporting: Boolean = false,
+    val progress: Float = 0f,
+    val message: String? = null,
+    val error: String? = null,
+    val videoPath: String? = null,
+    val srtPath: String? = null
+)
+
 data class DirectorStep(
     val label: String,
     val status: String = "pending",
@@ -71,6 +92,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val store = container.settingsStore
     private val ai = container.aiClient
     private val imageGen = container.imageGenerator
+    private val tts = container.ttsClient
     private val appContext: Application = app
 
     val settings: StateFlow<AppSettings> = store.settings
@@ -94,8 +116,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _sceneAudioStates = MutableStateFlow<Map<Long, GenState>>(emptyMap())
     val sceneAudioStates: StateFlow<Map<Long, GenState>> = _sceneAudioStates.asStateFlow()
 
+    private val _bulkAudioStates = MutableStateFlow<Map<Long, GenState>>(emptyMap())
+    val bulkAudioStates: StateFlow<Map<Long, GenState>> = _bulkAudioStates.asStateFlow()
+
     private val _voiceState = MutableStateFlow(GenState())
     val voiceState: StateFlow<GenState> = _voiceState.asStateFlow()
+
+    private val _voiceTestState = MutableStateFlow(VoiceTestState())
+    val voiceTestState: StateFlow<VoiceTestState> = _voiceTestState.asStateFlow()
+
+    private val _videoStates = MutableStateFlow<Map<Long, VideoExportState>>(emptyMap())
+    val videoStates: StateFlow<Map<Long, VideoExportState>> = _videoStates.asStateFlow()
 
     private val _directorStates = MutableStateFlow<Map<Long, AutoDirectorState>>(emptyMap())
     val directorStates: StateFlow<Map<Long, AutoDirectorState>> = _directorStates.asStateFlow()
@@ -122,6 +153,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     baseUrl = legacy.baseUrl,
                     model = legacy.model,
                     apiKey = legacy.apiKey,
+                    voice = "",
                     kind = "text"
                 )
             }
@@ -143,13 +175,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) {
                 File(appContext.filesDir, "images/${project.id}").deleteRecursively()
                 File(appContext.filesDir, "audio/${project.id}").deleteRecursively()
+                File(appContext.filesDir, "videos/${project.id}").deleteRecursively()
             }
             refreshMedia()
         }
     }
 
-    fun addCharacter(projectId: Long, name: String, description: String, appearance: String, notes: String) {
-        viewModelScope.launch { repo.addCharacter(projectId, name, description, appearance, notes) }
+    fun addCharacter(
+        projectId: Long,
+        name: String,
+        description: String,
+        appearance: String,
+        notes: String,
+        voice: String = ""
+    ) {
+        viewModelScope.launch { repo.addCharacter(projectId, name, description, appearance, notes, voice) }
     }
 
     fun updateCharacter(item: StoryCharacter) {
@@ -199,9 +239,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { store.setImageSource(source) }
     }
 
-    fun saveProviderProfile(id: Long, name: String, baseUrl: String, model: String, apiKey: String, kind: String) {
+    fun setTtsSource(source: String) {
+        viewModelScope.launch { store.setTtsSource(source) }
+    }
+
+    fun saveProviderProfile(
+        id: Long,
+        name: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        voice: String,
+        kind: String
+    ) {
         viewModelScope.launch {
-            repo.saveProvider(id, name, baseUrl, model, apiKey, kind)
+            repo.saveProvider(id, name, baseUrl, model, apiKey, voice, kind)
             _providerSaved.value = true
         }
     }
@@ -220,8 +272,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun testActiveTextProvider() {
         if (_testing.value) return
-        val current = settings.value
-        val ui = stringsFor(current.language)
+        val ui = stringsFor(settings.value.language)
         _testing.value = true
         _testResult.value = null
         viewModelScope.launch {
@@ -242,6 +293,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _testResult.value = TestResult(false, ui.testFail + " " + (e.message ?: e.javaClass.simpleName))
             } finally {
                 _testing.value = false
+            }
+        }
+    }
+
+    fun testVoiceProvider(sample: String) {
+        if (_voiceTestState.value.testing) return
+        val ui = stringsFor(settings.value.language)
+        val text = sample.trim().ifEmpty { ui.voiceSampleText }
+        _voiceTestState.value = VoiceTestState(testing = true)
+        viewModelScope.launch {
+            try {
+                val provider = repo.getActiveProvider("voice")
+                if (provider == null || !isProviderReady(provider)) {
+                    _voiceTestState.value = VoiceTestState(ok = false, message = ui.errNoVoiceProvider)
+                    return@launch
+                }
+                val outFile = File(appContext.filesDir, "audio/studio/voice_test_${System.currentTimeMillis()}.wav")
+                tts.synthesize(provider, text, outFile, null)
+                _voiceTestState.value = VoiceTestState(ok = true, message = ui.voiceTestOk, filePath = outFile.absolutePath)
+                refreshMedia()
+            } catch (e: Exception) {
+                _voiceTestState.value = VoiceTestState(ok = false, message = voiceErrorMessage(e, ui))
             }
         }
     }
@@ -358,6 +431,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.updateScene(latest.copy(imagePath = outFile.absolutePath))
     }
 
+    private data class SpeechOutcome(val usedDevice: Boolean)
+
+    private suspend fun synthesizeSpeech(
+        project: Project,
+        text: String,
+        outFile: File,
+        characters: List<StoryCharacter> = emptyList(),
+        voiceOverride: String? = null,
+        allowCharacterVoices: Boolean = false
+    ): SpeechOutcome {
+        val clean = text.trim()
+        if (clean.isEmpty()) throw VoiceException("empty_text")
+        if (settings.value.ttsSource == "device") {
+            val lang = if (project.language.startsWith("en")) "en" else "ar"
+            VoiceStudio.synthesize(appContext, clean, lang, outFile)
+            return SpeechOutcome(true)
+        }
+        val provider = repo.getActiveProvider("voice")
+        if (provider == null || !isProviderReady(provider)) throw TtsException("no_voice_provider")
+        if (allowCharacterVoices && characters.isNotEmpty()) {
+            val segments = DialogueParser.segments(clean, characters)
+            val hasCharacter = segments.any { it.speaker != null }
+            if (hasCharacter) {
+                outFile.parentFile?.mkdirs()
+                val tmpDir = File(outFile.parentFile, "scene_tmp_${System.nanoTime()}")
+                tmpDir.mkdirs()
+                try {
+                    val parts = ArrayList<File>()
+                    segments.forEachIndexed { idx, seg ->
+                        val charVoice = seg.speaker?.voice?.trim()
+                        val voice = if (charVoice.isNullOrEmpty()) voiceOverride else charVoice
+                        val part = File(tmpDir, "seg_$idx.wav")
+                        tts.synthesize(provider, seg.text, part, voice)
+                        parts.add(part)
+                    }
+                    if (parts.size == 1) {
+                        if (outFile.exists()) outFile.delete()
+                        if (!parts[0].renameTo(outFile)) {
+                            parts[0].copyTo(outFile, overwrite = true)
+                        }
+                    } else {
+                        if (!WavUtils.joinWavs(parts, outFile)) throw TtsException("could not join audio chunks")
+                    }
+                } finally {
+                    tmpDir.deleteRecursively()
+                }
+                return SpeechOutcome(false)
+            }
+        }
+        tts.synthesize(provider, clean, outFile, voiceOverride)
+        return SpeechOutcome(false)
+    }
+
     fun generateAudioForScene(project: Project, scene: Scene) {
         if (_sceneAudioStates.value[scene.id]?.generating == true) return
         val ui = stringsFor(settings.value.language)
@@ -370,18 +496,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val outFile = File(appContext.filesDir, "audio/${project.id}/scene_${scene.orderIndex}.wav")
-                val lang = if (project.language.startsWith("en")) "en" else "ar"
-                VoiceStudio.synthesize(appContext, text, lang, outFile)
+                val chars = repo.listCharacters(project.id)
+                val outcome = synthesizeSpeech(
+                    project = project,
+                    text = text,
+                    outFile = outFile,
+                    characters = chars,
+                    voiceOverride = null,
+                    allowCharacterVoices = true
+                )
                 val latest = repo.getScene(scene.id) ?: scene
                 repo.updateScene(latest.copy(audioPath = outFile.absolutePath))
-                _sceneAudioStates.update { it + (scene.id to GenState(message = ui.voiceDone)) }
-                refreshMedia()
-            } catch (e: VoiceException) {
-                _sceneAudioStates.update { it + (scene.id to GenState(error = voiceErrorMessage(e, ui))) }
-            } catch (e: Exception) {
                 _sceneAudioStates.update {
-                    it + (scene.id to GenState(error = ui.errVoice + " " + (e.message ?: e.javaClass.simpleName)))
+                    it + (scene.id to GenState(message = if (outcome.usedDevice) ui.voiceDoneDevice else ui.voiceDoneAi))
                 }
+                refreshMedia()
+            } catch (e: Exception) {
+                _sceneAudioStates.update { it + (scene.id to GenState(error = voiceErrorMessage(e, ui))) }
+            }
+        }
+    }
+
+    fun synthesizeAllDialogue(project: Project) {
+        if (_bulkAudioStates.value[project.id]?.generating == true) return
+        val ui = stringsFor(settings.value.language)
+        _bulkAudioStates.update { it + (project.id to GenState(generating = true)) }
+        viewModelScope.launch {
+            try {
+                val scenes = repo.listScenes(project.id)
+                val withDialogue = scenes.filter { it.dialogue.isNotBlank() }
+                if (withDialogue.isEmpty()) {
+                    _bulkAudioStates.update { it + (project.id to GenState(error = ui.stepNoDialogue)) }
+                    return@launch
+                }
+                val chars = repo.listCharacters(project.id)
+                var done = 0
+                var deviceUsed = false
+                for (scene in withDialogue) {
+                    _bulkAudioStates.update {
+                        it + (project.id to GenState(generating = true, message = "$done/${withDialogue.size}"))
+                    }
+                    val outFile = File(appContext.filesDir, "audio/${project.id}/scene_${scene.orderIndex}.wav")
+                    val outcome = synthesizeSpeech(
+                        project = project,
+                        text = scene.dialogue.trim(),
+                        outFile = outFile,
+                        characters = chars,
+                        voiceOverride = null,
+                        allowCharacterVoices = true
+                    )
+                    if (outcome.usedDevice) deviceUsed = true
+                    val latest = repo.getScene(scene.id) ?: scene
+                    repo.updateScene(latest.copy(audioPath = outFile.absolutePath))
+                    done++
+                }
+                refreshMedia()
+                val suffix = if (deviceUsed) ui.voiceDoneDevice else ui.voiceDoneAi
+                _bulkAudioStates.update {
+                    it + (project.id to GenState(message = ui.allDialogueDone + " ($done) — " + suffix))
+                }
+            } catch (e: Exception) {
+                _bulkAudioStates.update { it + (project.id to GenState(error = voiceErrorMessage(e, ui))) }
             }
         }
     }
@@ -397,24 +572,92 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val outFile = File(appContext.filesDir, "audio/studio/voice_${System.currentTimeMillis()}.wav")
-                VoiceStudio.synthesize(appContext, text.trim(), language, outFile)
-                _voiceState.value = GenState(message = ui.voiceDone)
+                if (settings.value.ttsSource == "device") {
+                    VoiceStudio.synthesize(appContext, text.trim(), language, outFile)
+                    _voiceState.value = GenState(message = ui.voiceDoneDevice)
+                } else {
+                    val provider = repo.getActiveProvider("voice")
+                    if (provider == null || !isProviderReady(provider)) throw TtsException("no_voice_provider")
+                    tts.synthesize(provider, text.trim(), outFile, null)
+                    _voiceState.value = GenState(message = ui.voiceDoneAi)
+                }
                 refreshMedia()
-            } catch (e: VoiceException) {
-                _voiceState.value = GenState(error = voiceErrorMessage(e, ui))
             } catch (e: Exception) {
-                _voiceState.value = GenState(error = ui.errVoice + " " + (e.message ?: e.javaClass.simpleName))
+                _voiceState.value = GenState(error = voiceErrorMessage(e, ui))
             }
         }
     }
 
-    private fun voiceErrorMessage(e: Exception, ui: UiStrings): String = when (e.message) {
-        "tts_init_failed" -> ui.errTtsInit
-        "missing_arabic" -> ui.errTtsArabicMissing
-        "missing_english" -> ui.errTtsEnglishMissing
-        "empty_text" -> ui.errVoiceEmpty
-        "empty_audio", "synth_failed", "synth_start_failed" -> ui.errVoice
+    private fun voiceErrorMessage(e: Exception, ui: UiStrings): String = when {
+        e is TtsException -> when (e.message) {
+            "no_voice_provider" -> ui.errNoVoiceProvider
+            "empty_text" -> ui.errVoiceEmpty
+            "voice is empty" -> ui.errVoiceNoVoice
+            "API key is missing" -> ui.errVoiceNoKey
+            else -> ui.errVoice + " " + (e.message ?: "")
+        }
+        e is VoiceException -> when (e.message) {
+            "tts_init_failed" -> ui.errTtsInit
+            "missing_arabic" -> ui.errTtsArabicMissing
+            "missing_english" -> ui.errTtsEnglishMissing
+            "empty_text" -> ui.errVoiceEmpty
+            "empty_audio", "synth_failed", "synth_start_failed" -> ui.errVoice
+            else -> ui.errVoice + " " + (e.message ?: "")
+        }
         else -> ui.errVoice + " " + (e.message ?: e.javaClass.simpleName)
+    }
+
+    private fun isSkippableAudioError(e: Exception): Boolean {
+        if (e is VoiceException) {
+            return e.message == "missing_arabic" || e.message == "missing_english" ||
+                e.message == "tts_init_failed" || e.message == "empty_audio"
+        }
+        if (e is TtsException) return e.message == "no_voice_provider"
+        return false
+    }
+
+    fun exportVideo(projectId: Long) {
+        val current = _videoStates.value[projectId]
+        if (current?.exporting == true) return
+        val ui = stringsFor(settings.value.language)
+        _videoStates.update { it + (projectId to VideoExportState(exporting = true, progress = 0f)) }
+        viewModelScope.launch {
+            try {
+                val project = repo.getProject(projectId) ?: throw VideoException("project_not_found")
+                val scenes = repo.listScenes(projectId)
+                if (scenes.isEmpty()) throw VideoException("no_scenes")
+                val dir = File(appContext.filesDir, "videos/$projectId")
+                val result = withContext(Dispatchers.IO) {
+                    VideoComposer.compose(project.title, scenes, dir) { p ->
+                        val clamped = p.coerceIn(0f, 1f)
+                        _videoStates.update { map ->
+                            val state = map[projectId] ?: VideoExportState(exporting = true)
+                            map + (projectId to state.copy(progress = clamped))
+                        }
+                    }
+                }
+                _videoStates.update {
+                    it + (projectId to VideoExportState(
+                        exporting = false,
+                        progress = 1f,
+                        message = ui.videoDone,
+                        videoPath = result.videoPath,
+                        srtPath = result.srtPath
+                    ))
+                }
+                refreshMedia()
+            } catch (e: Exception) {
+                val isNoScenes = e is VideoException && e.message == "no_scenes"
+                val detail = when {
+                    isNoScenes -> ui.videoNoScenes
+                    else -> e.message ?: e.javaClass.simpleName
+                }
+                val text = if (isNoScenes) detail else ui.errVideo + " " + detail
+                _videoStates.update {
+                    it + (projectId to VideoExportState(exporting = false, error = text))
+                }
+            }
+        }
     }
 
     fun runAutoDirector(projectId: Long) {
@@ -486,20 +729,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     setStep(3, "running", "0/${withDialogue.size}")
                     var doneAudio = 0
                     var skippedReason: String? = null
+                    val chars = repo.listCharacters(projectId)
                     for (scene in withDialogue) {
                         val outFile = File(appContext.filesDir, "audio/$projectId/scene_${scene.orderIndex}.wav")
                         if (scene.audioPath.isNotBlank() && File(scene.audioPath).exists()) {
                             doneAudio++
                         } else {
-                            val lang = if (project.language.startsWith("en")) "en" else "ar"
                             try {
-                                VoiceStudio.synthesize(appContext, scene.dialogue.trim(), lang, outFile)
+                                synthesizeSpeech(
+                                    project = project,
+                                    text = scene.dialogue.trim(),
+                                    outFile = outFile,
+                                    characters = chars,
+                                    voiceOverride = null,
+                                    allowCharacterVoices = true
+                                )
                                 val latest = repo.getScene(scene.id) ?: scene
                                 repo.updateScene(latest.copy(audioPath = outFile.absolutePath))
                                 doneAudio++
-                            } catch (e: VoiceException) {
-                                val code = e.message ?: ""
-                                if (code == "missing_arabic" || code == "missing_english" || code == "tts_init_failed" || code == "empty_audio") {
+                            } catch (e: Exception) {
+                                if (isSkippableAudioError(e)) {
                                     skippedReason = voiceErrorMessage(e, ui)
                                     break
                                 } else {
@@ -509,8 +758,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         setStep(3, "running", "$doneAudio/${withDialogue.size}")
                     }
-                    if (skippedReason != null) {
-                        setStep(3, "skipped", skippedReason!!)
+                    val reason = skippedReason
+                    if (reason != null) {
+                        setStep(3, "skipped", reason)
                     } else {
                         setStep(3, "done", "$doneAudio/${withDialogue.size}")
                     }
@@ -524,7 +774,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 val failure = when (e) {
                     is ImageException -> ui.errImage + " " + (e.message ?: "")
-                    is VoiceException -> voiceErrorMessage(e, ui)
+                    is VoiceException, is TtsException -> voiceErrorMessage(e, ui)
                     is SceneParseException -> ui.errScenesParse + " " + (e.message ?: "")
                     else -> ui.errAi + " " + (e.message ?: e.javaClass.simpleName)
                 }
@@ -564,6 +814,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     dir.listFiles()?.filter { it.isFile }?.forEach { f ->
                         result.add(MediaEntry(f.absolutePath, f.name, "audio", pid, title, f.lastModified()))
+                    }
+                }
+                val videosRoot = File(appContext.filesDir, "videos")
+                videosRoot.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
+                    val pid = dir.name.toLongOrNull()
+                    val title = if (pid != null) (projectsById[pid]?.title ?: dir.name) else dir.name
+                    dir.listFiles()?.filter { it.isFile && it.extension.lowercase() == "mp4" }?.forEach { f ->
+                        result.add(MediaEntry(f.absolutePath, f.name, "video", pid, title, f.lastModified()))
                     }
                 }
                 result.sortedByDescending { it.modifiedAt }
