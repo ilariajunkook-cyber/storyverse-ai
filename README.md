@@ -1,84 +1,101 @@
-# StoryVerse AI — المرحلة التانية (Phase 2)
+# StoryVerse AI — المرحلة الثالثة (Phase 3) — الإصدار 0.3.0
 
-تطبيق أندرويد أصلي (Kotlin + Jetpack Compose + Material 3 + Room) لكتابة القصص والسكريبتات وتوليد الصور والأصوات بالـ AI.
+تطبيق أندرويد أصلي (Kotlin + Jetpack Compose + Material 3 + Room) لكتابة القصص والسكريبتات وتوليد الصور والأصوات والفيديوهات القصيرة بالـ AI — كل حاجة على المجاني.
 
-## الجديد في المرحلة التانية
+## الجديد في المرحلة الثالثة
 
-- **أكتر من مزود**: بروفايلات مزودين في Room (اسم، Base URL، موديل، مفتاح API مشفّر AES-256-GCM بمفتاح Android Keystore على الجهاز، نوع: نصوص أو صور، هل هو النشط). تضيف/تعدل/تحذف بروفايل، وتختار مزود النصوص النشط ومزود الصور النشط. التعبئة السريعة موجودة (Gemini free، Groq free، OpenRouter free، Ollama المحلي).
-- **توليد صور حقيقي ومجاني**: افتراضياً Pollinations (`image.pollinations.ai`) بدون أي مفتاح، والصور بتتحفظ في `filesDir/images/<projectId>/scene_<n>.png`. لو ضفت مزود صور متوافق مع OpenAI بمفتاح، تقدر تختاره كمصدر للصور من الإعدادات (endpoint `/images/generations`). لكل مشهد زرار «توليد صورة» بيستخدم الوصف البصري أو وصف المشهد + أسلوب المشروع، والصورة بتظهر في التطبيق وفي المكتبة. الأخطاء بتظهر بصراحة (شبكة، HTTP، رد غير متوقع).
-- **توليد المشاهد من السكريبت**: زرار في تبويب المشاهد يطلب من مزود النصوص النشط تقسيم السكريبت لـ JSON فيه قائمة مشاهد (عنوان، وصف، وصف بصري، حوار) وبيحفظها كمشاهد. لو الرد مش JSON صالح بتظهر رسالة واضحة من غير ما يحفظ حاجة.
-- **استوديو صوتي على الجهاز**: Android TextToSpeech (`synthesizeToFile`) بيحفظ WAV لحوار مشهد أو لأي نص تكتبه، مع اختيار عربي / إنجليزي. الحوار بيتحفظ في `filesDir/audio/<projectId>/scene_<n>.wav` والنص الحر في `audio/studio/`. لو بيانات صوت عربي مش متسطبة على الجهاز بتظهر رسالة واضحة بتقول كده (مفيش صوت وهمي).
-- **المكتبة**: شاشة من التبويب السفلي فيها الاستوديو الصوتي وقايمة الصور والأصوات متجمعة حسب المشروع، مع معاينة صور (Coil) وتشغيل صوت (MediaPlayer) وحذف.
-- **المخرج التلقائي**: زرار في أعلى المشروع بيشغّل السلسلة: سكريبت (لو فاضي) ← مشاهد (لو فاضية) ← صورة لكل مشهد ← صوت للمشاهد اللي فيها حوار (لو الـ TTS متاح). بيظهر حالة لكل خطوة (في الانتظار / شغال / تم / اتخطى / خطأ) وبوقف برسالة خطأ صريحة لو فشلت خطوة. مش بيعرض تقدّم وهمي.
-- **الإعدادات**: لغة التطبيق والمظهر زي الأول. ملاحظة في الإعدادات وعن التطبيق إن مونتاج الفيديو والموسيقى والـ lip-sync وفحوصات الجودة لسه جايين في مرحلة لاحقة، ومن غير أزرار ليهم.
+### 1. أصوات AI حقيقية (OpenAI-compatible TTS)
+- نوع مزود جديد في الإعدادات: «صوت». لكل بروفايل: Base URL، مفتاح API (مشفّر AES-256-GCM بمفتاح Android Keystore على الجهاز)، الموديل، واسم الصوت. الطلب `POST {baseUrl}/audio/speech` بالـ JSON `{model, input, voice, response_format:"wav"}` مع `Authorization: Bearer <key>`، والرد (WAV) بيتحفظ على الجهاز.
+- تعبئة سريعة: **Groq** (مجاني) `https://api.groq.com/openai/v1` — `canopylabs/orpheus-v1-english` (autumn, diana, hannah, austin, daniel, troy) و`canopylabs/orpheus-arabic-saudi` (abdullah, fahad, sultan, lulwa, noura, aisha). حد Groq 200 حرف للطلب، فالتطبيق بيقسّم النص عند نهايات الجمل ويلزق مقاطع الـ WAV في ملف واحد. **Pollinations** `https://gen.pollinations.ai/v1` بمفتاح `sk_` وموديل `openai/tts-1`. **OpenAI TTS** بمفتاحك (مدفوع، مش الافتراضي).
+- مصدر الصوت: «صوت AI (المزود النشط)» افتراضي، أو «صوت الجهاز - روبوتي» (Android TextToSpeech القديم، بديل واضح بس).
+- اختبار الصوت بنص تجربة جاهز وزرار «اختبار مزود الصوت النشط» وتشغيل للصوت التجريبي.
+- مفيش مفاتيح ثابتة في الكود، والأخطاء بتظهر بالنص.
 
-## اللي كان شغال من المرحلة الأولى (لسه شغال)
+### 2. تطوير الاستوديو الصوتي
+- حوار المشهد بيتحول صوت AI في `filesDir/audio/<projectId>/scene_<n>.wav` مع زرار تشغيل/إيقاف في كارت المشهد.
+- **صوت لكل شخصية**: خانة «صوت الشخصية (اختياري)». لو الحوار سطور «الاسم: الكلام» والأسماء مطابقة للشخصيات، كل سطر بيتولد بصوت شخصيته والمقاطع بتتلزق في ملف واحد.
+- «توليد صوت لكل الحوار» في تبويب المشاهد بتقدّم ظاهر.
+- الاستوديو في المكتبة بيوضح مصدر الصوت الحالي.
 
-- **المشاريع**: إنشاء وحذف، أنواع (فيلم، مسلسل، أنمي، مانهوا، إعلان، وثائقي، فيديو قصير)، لغة السكريبت (فصحى / مصري / إنجليزي)، أسلوب، وفكرة.
-- **كاتب سكريبت بالـ AI**: طلب حقيقي لمزود النصوص النشط (OpenAI Chat Completions) والناتج بيتحفظ في المشروع.
-- **الشخصيات** و**ذاكرة القصة** (حقيقة / قاعدة / حدث / عالم) و**المشاهد** (إضافة / تعديل / حذف مع حالة).
-- واجهة عربية RTL افتراضياً مع إنجليزي اختياري، وكل زرار بيشتغل فعلاً.
+### 3. مونتاج فيديو محلي (مجاني، أوفلاين)
+- تبويب «فيديو» فيه تايم لاين بكل مشهد (صورة أو كارت بلون، مدة الصوت أو 4 ثواني، فيه صوت ولا لأ).
+- «تصدير فيديو MP4»: 1280×720، 24 فريم/ثانية، H.264 + AAC بـ MediaCodec/MediaMuxer مباشرة (من غير أي اعتمادية جديدة): صورة كل مشهد أو كارت لون بعنوان المشهد لمدة صوته، أو 4 ثواني من غير صوت، مع السكة الصوتية. الناتج `filesDir/videos/<projectId>/<title>.mp4`.
+- نفس التصدير بيكتب ملف SRT بنفس الاسم من حوارات المشاهد.
+- تقدّم حقيقي وأخطاء صريحة، وزرار «معاينة» جوه التطبيق، والفيديوهات بتظهر في المكتبة.
+- **بدون توليد فيديو بالـ AI**: text-to-video مش مربوط لأن المزودات المجانية مش متاحة من غير رصيد مدفوع. مفيش زرار وهمي، والملاحظة موجودة في «عن التطبيق».
+
+## من المرحلتين الأولى والتانية (لسه شغال)
+المشاريع، الشخصيات، ذاكرة القصة، المشاهد، كاتب السكريبت، توليد المشاهد، توليد الصور (Pollinations المجاني أو مزود صور متوافق مع OpenAI)، المخرج التلقائي، المكتبة، واجهة عربية RTL وإنجليزي اختياري.
 
 ## مجاني بالكامل
-
-- مفيش أي اعتمادية أو خدمة مدفوعة جوه التطبيق، ولا اشتراك، ولا مفاتيح ثابتة في الكود. Pollinations للصور بدون مفتاح، والـ TTS على الجهاز بدون إنترنت.
-- GitHub Actions مجاني على الريبوهات العامة وهو اللي بيبني الـ APK.
-- مزود النصوص الافتراضي Google Gemini (free tier) عبر الـ OpenAI-compatible endpoint ومحتاج مفتاح مجاني من Google AI Studio. فيه تعبئة سريعة كمان لـ Groq وOpenRouter (موديلات مجانية) وOllama المحلي.
+مفيش اعتمادية مدفوعة ولا اشتراك ولا مفاتيح ثابتة. Pollinations للصور بدون مفتاح، Groq بطبقة مجانية للنصوص والصوت، Gemini free tier وOpenRouter free وOllama متاحين كتعبئة سريعة. الفيديو بيتعمل على الجهاز. GitHub Actions بيبني الـ APK.
 
 ## تحميل الـ APK
-
 1. تبويب **Actions** ← آخر تشغيل ناجح لـ "Android Debug Build" ← **Artifacts** ← `storyverse-debug-apk`.
 2. أو من الـ release: https://github.com/ilariajunkook-cyber/storyverse-ai/releases/download/latest-debug/app-debug.apk
 
-**التثبيت**: افتح الملف على الموبايل ولو طلب منك اسمح بـ "تثبيت تطبيقات من مصادر غير معروفة". ده build من نوع debug ومش موقّع للنشر على المتجر.
+**التثبيت**: افتح الملف على الموبايل واسمح بـ "تثبيت تطبيقات من مصادر غير معروفة". ده build debug مش موقّع للمتجر.
 
-## أول تشغيل
-
-1. الإعدادات ← التعبئة السريعة (Gemini/Groq/OpenRouter) ← الصق المفتاح المجاني ← احفظ ← "اختبار مزود النصوص النشط".
-2. مشروع جديد ← اكتب الفكرة ← تبويب السكريبت ← "اكتب السكريبت بالـ AI" ← تبويب المشاهد ← "توليد المشاهد من السكريبت".
-3. لكل مشهد: "توليد صورة" و"توليد صوت" (لو فيه حوار)، أو استخدم "المخرج التلقائي" من أعلى الشاشة.
-4. تبويب المكتبة: تلاقي الصور والأصوات، والاستوديو الصوتي لأي نص.
+## أول تشغيل (المرحلة الثالثة)
+1. الإعدادات ← مزودات النصوص ← تعبئة سريعة ← المفتاح ← احفظ ← اختبار.
+2. الإعدادات ← مزودات الصوت ← Groq Orpheus (AR/EN) أو Pollinations TTS ← المفتاح ← احفظ ← «اختبار مزود الصوت النشط».
+3. اتأكد إن مصدر الصوت على «صوت AI (المزود النشط)».
+4. مشروع ← سكريبت ← مشاهد ← صور.
+5. تبويب الشخصيات ← صوت الشخصية (اختياري).
+6. تبويب المشاهد ← توليد صوت AI أو توليد صوت لكل الحوار ← تشغيل.
+7. تبويب فيديو ← تصدير فيديو MP4 ← معاينة (والـ SRT جنبه بنفس الاسم).
 
 ## اللي لسه مش موجود (مراحل لاحقة)
-
-مونتاج الفيديو والتايم لاين، تصدير MP4، الموسيقى والمؤثرات، الـ lip-sync، فحوصات الجودة، مصنع المسلسلات (مواسم وحلقات). مفيش أزرار لأي حاجة منهم.
+الموسيقى والمؤثرات، الـ lip-sync، فحوصات الجودة، مصنع المسلسلات (مواسم وحلقات)، وتوليد الفيديو بالـ AI. مفيش أزرار لأي حاجة منهم.
 
 ---
 
-# StoryVerse AI — Phase 2 (English)
+# StoryVerse AI — Phase 3 (English) — version 0.3.0
 
-Native Android app (Kotlin, Jetpack Compose, Material 3, Room) for writing stories and scripts and generating images and voice with AI.
+Native Android app (Kotlin, Jetpack Compose, Material 3, Room) for writing stories and scripts and generating images, voice and short videos with AI — all on free options.
 
-## New in Phase 2
+## New in Phase 3
 
-- **Multiple providers**: Room-backed provider profiles (name, Base URL, model, API key encrypted with AES-256-GCM using an Android Keystore key on device, kind: text or image, active flag). Add/edit/delete profiles and choose the active text provider and active image provider. Quick-fill presets stay (Gemini free, Groq free, OpenRouter free models, local Ollama).
-- **Real image generation (free)**: Pollinations (`image.pollinations.ai`) needs no key and downloads a 1024×1024 PNG into `filesDir/images/<projectId>/scene_<n>.png`. If you add an OpenAI-compatible image provider with a key, you can pick it as the image source in Settings (`/images/generations`, supports `b64_json` and `url`). Each scene has a “Generate image” button using its visual prompt or description plus the project style; the image appears in the app and in the Library. Errors are shown honestly (network, HTTP, unexpected response).
-- **Scenes from script**: a button in the Scenes tab asks the active text provider to split the saved script into a JSON list of scenes (title, description, visual prompt, dialogue) and saves them as scenes. Invalid JSON shows a clear error and saves nothing.
-- **On-device Voice Studio**: Android TextToSpeech (`synthesizeToFile`) saves WAV files for a scene’s dialogue or any typed text, with Arabic/English selection. Scene dialogue goes to `filesDir/audio/<projectId>/scene_<n>.wav` and typed text to `audio/studio/`. If Arabic voice data is missing on the device, a clear message says so (no fake audio).
-- **Media Library**: bottom-navigation screen with the Voice Studio card and saved images/audio grouped by project, image thumbnails (Coil), audio playback (MediaPlayer) and delete.
-- **Auto Director**: a project action that runs script (if empty) → scenes (if empty) → one image per scene → audio for scenes with dialogue (when TTS is available). It shows per-step status (pending / running / done / skipped / error) and stops with an honest error message on failure. No fake progress.
-- **Settings**: app language and theme unchanged, plus a note that video editing, music, lip-sync and quality checks come in a later phase (no buttons for them).
+### 1. Real AI voices (OpenAI-compatible TTS)
+- New provider kind in Settings: **Voice**. Each voice profile has a Base URL, API key (AES-256-GCM encrypted with an Android Keystore key on device), model and voice name. It calls `POST {baseUrl}/audio/speech` with JSON `{model, input, voice, response_format:"wav"}` and `Authorization: Bearer <key>`, and saves the WAV response on device.
+- Free quick-fill presets: **Groq** (free tier) `https://api.groq.com/openai/v1` — `canopylabs/orpheus-v1-english` (autumn, diana, hannah, austin, daniel, troy) and `canopylabs/orpheus-arabic-saudi` (abdullah, fahad, sultan, lulwa, noura, aisha). Groq limits a request to 200 characters, so the app splits text at sentence boundaries and joins the WAV parts into one file. **Pollinations** `https://gen.pollinations.ai/v1` with an `sk_` key and model `openai/tts-1`. **OpenAI TTS** with your own key (paid, clearly labelled, not the default).
+- Voice source: "AI voice (active provider)" (default) or "Device voice - robotic" (the old Android TextToSpeech, kept only as a clearly-labelled fallback).
+- Voice test with sample text, a "Test active voice provider" button and playback.
+- No hardcoded keys; errors are shown as they are.
+
+### 2. Voice studio upgrade
+- Scene dialogue becomes an AI voice file at `filesDir/audio/<projectId>/scene_<n>.wav` with a Play/Stop button on the scene card.
+- **Per-character voice**: a "Character voice (optional)" field. When dialogue is written as "Name: line" lines matching the project's characters, each line is synthesised with its character's voice and the parts are joined into one file.
+- "Generate audio for all dialogue" in the Scenes tab with visible progress.
+- The Library voice studio shows the current voice source.
+
+### 3. Local video composer (free, offline)
+- A **Video** tab with a scene timeline (image or colour card, audio length or 4 seconds, audio present or not).
+- "Export MP4 video": 1280×720, 24 fps, H.264 + AAC via MediaCodec/MediaMuxer directly (no new dependency): each scene's image (or a colour card with its title when there is no image) shown for its audio length, or 4 seconds without audio, with the scenes' audio track. Output: `filesDir/videos/<projectId>/<title>.mp4`.
+- The same export writes an SRT subtitle file with the same name from the scene dialogues.
+- Real progress and honest errors, an in-app Preview button, and exported videos appear in the Library.
+- **No AI video generation**: text-to-video is not wired because free providers are not available without paid credits. No fake button; the About screen says so plainly.
+
+## Still working from Phase 1 and 2
+Projects, characters, story memory, scenes, AI scriptwriter, scenes from script, image generation (free Pollinations or an OpenAI-compatible image provider), Auto Director, media library, Arabic RTL UI by default with English optional.
 
 ## Free only
-
-- No paid dependency or subscription inside the app, no hardcoded keys. Pollinations needs no key and on-device TTS works offline.
-- GitHub Actions is free for public repos and builds the APK.
-- Default text provider: Google Gemini (free tier) via its OpenAI-compatible endpoint, needs a free key from Google AI Studio. Presets also cover Groq, OpenRouter free models and local Ollama.
+No paid dependency or subscription, no hardcoded keys. Pollinations for images needs no key, Groq has a free tier for text and voice, Gemini free tier / OpenRouter free / local Ollama are quick-fill presets. Video composition runs on the device. GitHub Actions builds the APK.
 
 ## Download the APK
-
-1. **Actions** tab → latest green “Android Debug Build” → **Artifacts** → `storyverse-debug-apk`.
+1. **Actions** tab → latest green "Android Debug Build" → **Artifacts** → `storyverse-debug-apk`.
 2. Or the release: https://github.com/ilariajunkook-cyber/storyverse-ai/releases/download/latest-debug/app-debug.apk
 
-**Install**: open the file on the phone and allow “install unknown apps” if asked. This is a debug build, not a store-signed release.
+**Install**: open the file on the phone and allow "install unknown apps" if asked. This is a debug build, not a store-signed release.
 
-## First run
-
-1. Settings → quick-fill preset (Gemini/Groq/OpenRouter) → paste a free key → Save → “Test active text provider”.
-2. New project → premise → Script tab → “Write script with AI” → Scenes tab → “Generate scenes from script”.
-3. Per scene: “Generate image” and “Generate audio” (if it has dialogue), or use “Auto Director” from the top bar.
-4. Library tab: saved images and audio, plus the Voice Studio for any text.
+## First run (Phase 3)
+1. Settings → text providers → quick-fill → paste key → Save → test.
+2. Settings → voice providers → Groq Orpheus (AR/EN) or Pollinations TTS → paste key → Save → "Test active voice provider".
+3. Make sure the voice source is "AI voice (active provider)".
+4. New project → script → scenes → images.
+5. Characters tab → Character voice (optional).
+6. Scenes tab → Generate AI voice or Generate audio for all dialogue → Play.
+7. Video tab → Export MP4 video → Preview (the SRT is saved next to it with the same name).
 
 ## Not here yet (later phases)
-
-Video editing and timeline, MP4 export, music and sound effects, lip-sync, quality checks, series factory (seasons and episodes). No buttons for any of them.
+Music and sound effects, lip-sync, quality checks, the series factory (seasons and episodes), and AI video generation. No buttons for any of them.
