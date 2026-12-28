@@ -168,8 +168,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repo.deleteNote(item) }
     }
 
-    fun addScene(projectId: Long, title: String, description: String, status: String) {
-        viewModelScope.launch { repo.addScene(projectId, title, description, status) }
+    fun addScene(projectId: Long, title: String, description: String, status: String, visualPrompt: String = "", dialogue: String = "") {
+        viewModelScope.launch { repo.addScene(projectId, title, description, status, visualPrompt, dialogue) }
     }
 
     fun updateScene(item: Scene) {

@@ -79,7 +79,14 @@ class StoryRepository(private val db: AppDatabase) {
 
     suspend fun deleteNote(item: StoryNote) = notes.delete(item)
 
-    suspend fun addScene(projectId: Long, title: String, description: String, status: String) {
+    suspend fun addScene(
+        projectId: Long,
+        title: String,
+        description: String,
+        status: String,
+        visualPrompt: String = "",
+        dialogue: String = ""
+    ) {
         val nextOrder = scenes.maxOrder(projectId) + 1
         scenes.insert(
             Scene(
@@ -87,7 +94,9 @@ class StoryRepository(private val db: AppDatabase) {
                 orderIndex = nextOrder,
                 title = title.trim(),
                 description = description.trim(),
-                status = status
+                status = status,
+                visualPrompt = visualPrompt.trim(),
+                dialogue = dialogue.trim()
             )
         )
     }
