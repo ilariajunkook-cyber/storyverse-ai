@@ -1,5 +1,7 @@
 package com.storyverse.ai.ui.screens
 
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,12 +39,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -111,17 +114,19 @@ fun ProjectDetailScreen(vm: AppViewModel, projectId: Long, onBack: () -> Unit) {
             }
         } else {
             Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-                TabRow(selectedTabIndex = tab) {
+                ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text(strings.tabScript, maxLines = 1) })
                     Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text(strings.tabCharacters, maxLines = 1) })
                     Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text(strings.tabMemory, maxLines = 1) })
                     Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text(strings.tabScenes, maxLines = 1) })
+                    Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text(strings.videoTab, maxLines = 1) })
                 }
                 when (tab) {
                     0 -> ScriptTab(vm, current, strings)
                     1 -> CharactersTab(vm, current, strings)
                     2 -> MemoryTab(vm, current, strings)
-                    else -> ScenesTab(vm, current, strings)
+                    3 -> ScenesTab(vm, current, strings)
+                    else -> VideoTab(vm, current, strings)
                 }
             }
         }
@@ -371,6 +376,13 @@ private fun CharactersTab(vm: AppViewModel, project: Project, strings: UiStrings
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                                if (c.voice.isNotBlank()) {
+                                    Text(
+                                        text = strings.fieldVoice + ": " + c.voice,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                             IconButton(onClick = { editing = c }) {
                                 Icon(Icons.Default.Edit, contentDescription = strings.edit)
@@ -401,16 +413,17 @@ private fun CharactersTab(vm: AppViewModel, project: Project, strings: UiStrings
                     showAdd = false
                     editing = null
                 },
-                onSave = { name, description, appearance, notes ->
+                onSave = { name, description, appearance, notes, voice ->
                     if (existing == null) {
-                        vm.addCharacter(project.id, name, description, appearance, notes)
+                        vm.addCharacter(project.id, name, description, appearance, notes, voice)
                     } else {
                         vm.updateCharacter(
                             existing.copy(
                                 name = name,
                                 description = description,
                                 appearance = appearance,
-                                notes = notes
+                                notes = notes,
+                                voice = voice
                             )
                         )
                     }
@@ -441,12 +454,13 @@ private fun CharacterDialog(
     strings: UiStrings,
     existing: StoryCharacter?,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String) -> Unit
+    onSave: (String, String, String, String, String) -> Unit
 ) {
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var description by remember { mutableStateOf(existing?.description ?: "") }
     var appearance by remember { mutableStateOf(existing?.appearance ?: "") }
     var notes by remember { mutableStateOf(existing?.notes ?: "") }
+    var voice by remember { mutableStateOf(existing?.voice ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -484,11 +498,18 @@ private fun CharacterDialog(
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = voice,
+                    onValueChange = { voice = it },
+                    label = { Text(strings.fieldCharVoice) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(name, description, appearance, notes) },
+                onClick = { onSave(name, description, appearance, notes, voice) },
                 enabled = name.isNotBlank()
             ) {
                 Text(strings.save)
@@ -642,9 +663,53 @@ private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
     val genState = genStates[project.id] ?: GenState()
     val imageStates by vm.sceneImageStates.collectAsStateWithLifecycle()
     val audioStates by vm.sceneAudioStates.collectAsStateWithLifecycle()
+    val bulkStates by vm.bulkAudioStates.collectAsStateWithLifecycle()
+    val bulkState = bulkStates[project.id] ?: GenState()
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val deviceVoice = settings.ttsSource == "device"
     var showAdd by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Scene?>(null) }
     var pendingDelete by remember { mutableStateOf<Scene?>(null) }
+    var playingPath by remember { mutableStateOf<String?>(null) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun stopPlayback() {
+        runCatching { player?.stop() }
+        runCatching { player?.release() }
+        player = null
+        playingPath = null
+    }
+
+    fun togglePlay(path: String) {
+        if (playingPath == path) {
+            stopPlayback()
+            return
+        }
+        stopPlayback()
+        val mp = MediaPlayer()
+        try {
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            mp.setDataSource(path)
+            mp.prepare()
+            mp.setOnCompletionListener { stopPlayback() }
+            mp.start()
+            player = mp
+            playingPath = path
+        } catch (e: Exception) {
+            runCatching { mp.release() }
+            player = null
+            playingPath = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { stopPlayback() }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -664,6 +729,20 @@ private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
                     Text(strings.generateScenes)
                 }
             }
+            OutlinedButton(
+                onClick = { vm.synthesizeAllDialogue(project) },
+                enabled = !bulkState.generating && sceneList.any { it.dialogue.isNotBlank() },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (bulkState.generating) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    val progress = bulkState.message
+                    Text(if (!progress.isNullOrBlank()) progress else strings.synthesizingAllDialogue, maxLines = 1)
+                } else {
+                    Text(strings.synthesizeAllDialogue)
+                }
+            }
             genState.error?.let { err ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -678,6 +757,12 @@ private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
                 }
             }
             genState.message?.let { msg ->
+                Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+            }
+            bulkState.error?.let { err ->
+                Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            bulkState.message?.takeIf { !bulkState.generating }?.let { msg ->
                 Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -695,6 +780,7 @@ private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(sceneList, key = { it.id }) { s ->
+                        val audioPath = s.audioPath
                         SceneCard(
                             vm = vm,
                             project = project,
@@ -702,6 +788,11 @@ private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
                             strings = strings,
                             imageState = imageStates[s.id] ?: GenState(),
                             audioState = audioStates[s.id] ?: GenState(),
+                            deviceVoice = deviceVoice,
+                            audioPlaying = audioPath.isNotBlank() && playingPath == audioPath,
+                            onToggleAudio = {
+                                if (audioPath.isNotBlank() && File(audioPath).exists()) togglePlay(audioPath)
+                            },
                             onEdit = { editing = s },
                             onDelete = { pendingDelete = s }
                         )
@@ -755,6 +846,7 @@ private fun ScenesTab(vm: AppViewModel, project: Project, strings: UiStrings) {
             confirmText = strings.delete,
             cancelText = strings.cancel,
             onConfirm = {
+                if (s.audioPath.isNotBlank() && playingPath == s.audioPath) stopPlayback()
                 vm.deleteScene(s)
                 pendingDelete = null
             },
@@ -771,6 +863,9 @@ private fun SceneCard(
     strings: UiStrings,
     imageState: GenState,
     audioState: GenState,
+    deviceVoice: Boolean,
+    audioPlaying: Boolean,
+    onToggleAudio: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -853,7 +948,7 @@ private fun SceneCard(
                             Spacer(Modifier.width(6.dp))
                             Text(strings.generatingVoice, maxLines = 1)
                         } else {
-                            Text(strings.generateVoice, maxLines = 1)
+                            Text(if (deviceVoice) strings.generateVoiceDevice else strings.generateVoiceAi, maxLines = 1)
                         }
                     }
                 }
@@ -871,11 +966,17 @@ private fun SceneCard(
                 Text(msg, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
             }
             if (scene.audioPath.isNotBlank() && File(scene.audioPath).exists()) {
-                Text(
-                    text = strings.mediaAudio + ": " + File(scene.audioPath).name,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = strings.mediaAudio + ": " + File(scene.audioPath).name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onToggleAudio) {
+                        Text(if (audioPlaying) strings.stop else strings.play)
+                    }
+                }
             }
         }
     }
