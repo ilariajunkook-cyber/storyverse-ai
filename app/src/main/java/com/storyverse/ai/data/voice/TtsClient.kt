@@ -114,6 +114,10 @@ class TtsClient {
             }
             outFile.parentFile?.mkdirs()
             outFile.writeBytes(bytes)
+            if (WavUtils.info(outFile) == null) {
+                outFile.delete()
+                throw TtsException("provider did not return WAV audio")
+            }
         }
     }
 
