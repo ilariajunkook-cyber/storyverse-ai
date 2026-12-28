@@ -1,11 +1,13 @@
 package com.storyverse.ai.ui.components
 
+import android.widget.VideoView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -22,13 +24,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.storyverse.ai.ui.strings.LocalStrings
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -118,6 +124,40 @@ fun ConfirmDeleteDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(cancelText) }
+        }
+    )
+}
+
+@Composable
+fun VideoPreviewDialog(path: String, onDismiss: () -> Unit) {
+    val strings = LocalStrings.current
+    val viewRef = remember { mutableStateOf<VideoView?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { viewRef.value?.stopPlayback() }
+            viewRef.value = null
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(File(path).name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            AndroidView(
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        setVideoPath(path)
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = true
+                            start()
+                        }
+                        setOnErrorListener { _, _, _ -> true }
+                    }.also { viewRef.value = it }
+                },
+                modifier = Modifier.fillMaxWidth().height(220.dp)
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(strings.close) }
         }
     )
 }
