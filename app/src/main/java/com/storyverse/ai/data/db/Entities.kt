@@ -38,6 +38,7 @@ data class StoryCharacter(
     val description: String = "",
     val appearance: String = "",
     val notes: String = "",
+    @ColumnInfo(defaultValue = "''") val voice: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -93,6 +94,7 @@ data class ProviderProfile(
     val name: String,
     val baseUrl: String,
     val model: String,
+    @ColumnInfo(defaultValue = "''") val voice: String = "",
     val apiKeyEnc: String = "",
     val kind: String = "text",
     val isActive: Boolean = false,

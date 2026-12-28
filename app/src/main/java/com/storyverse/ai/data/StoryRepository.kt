@@ -58,14 +58,22 @@ class StoryRepository(private val db: AppDatabase) {
         projects.updateScript(projectId, script, System.currentTimeMillis())
     }
 
-    suspend fun addCharacter(projectId: Long, name: String, description: String, appearance: String, notes: String) {
+    suspend fun addCharacter(
+        projectId: Long,
+        name: String,
+        description: String,
+        appearance: String,
+        notes: String,
+        voice: String = ""
+    ) {
         characters.insert(
             StoryCharacter(
                 projectId = projectId,
                 name = name.trim(),
                 description = description.trim(),
                 appearance = appearance.trim(),
-                notes = notes.trim()
+                notes = notes.trim(),
+                voice = voice.trim()
             )
         )
     }
@@ -137,12 +145,23 @@ class StoryRepository(private val db: AppDatabase) {
         baseUrl: String,
         model: String,
         apiKey: String,
+        voice: String,
         kind: String
     ) {
-        val cleanKind = if (kind == "image") "image" else "text"
-        val cleanName = name.trim().ifBlank { if (cleanKind == "image") "Image provider" else "Text provider" }
+        val cleanKind = when (kind) {
+            "image" -> "image"
+            "voice" -> "voice"
+            else -> "text"
+        }
+        val defaultName = when (cleanKind) {
+            "image" -> "Image provider"
+            "voice" -> "Voice provider"
+            else -> "Text provider"
+        }
+        val cleanName = name.trim().ifBlank { defaultName }
         val cleanBase = baseUrl.trim().trimEnd('/')
         val cleanModel = model.trim()
+        val cleanVoice = if (cleanKind == "voice") voice.trim() else ""
         val enc = SecretBox.encrypt(apiKey.trim())
         if (id == 0L) {
             val shouldBeActive = providers.getActive(cleanKind) == null
@@ -151,6 +170,7 @@ class StoryRepository(private val db: AppDatabase) {
                     name = cleanName,
                     baseUrl = cleanBase,
                     model = cleanModel,
+                    voice = cleanVoice,
                     apiKeyEnc = enc,
                     kind = cleanKind,
                     isActive = shouldBeActive
@@ -163,6 +183,7 @@ class StoryRepository(private val db: AppDatabase) {
                     name = cleanName,
                     baseUrl = cleanBase,
                     model = cleanModel,
+                    voice = cleanVoice,
                     apiKeyEnc = enc,
                     kind = cleanKind
                 )
