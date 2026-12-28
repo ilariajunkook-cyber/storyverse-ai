@@ -1,10 +1,13 @@
 package com.storyverse.ai.data
 
+import com.storyverse.ai.data.ai.SceneDraft
 import com.storyverse.ai.data.db.AppDatabase
 import com.storyverse.ai.data.db.Project
+import com.storyverse.ai.data.db.ProviderProfile
 import com.storyverse.ai.data.db.Scene
 import com.storyverse.ai.data.db.StoryCharacter
 import com.storyverse.ai.data.db.StoryNote
+import com.storyverse.ai.data.prefs.SecretBox
 import kotlinx.coroutines.flow.Flow
 
 class StoryRepository(private val db: AppDatabase) {
@@ -12,16 +15,21 @@ class StoryRepository(private val db: AppDatabase) {
     private val characters = db.characterDao()
     private val notes = db.noteDao()
     private val scenes = db.sceneDao()
+    private val providers = db.providerDao()
 
     fun observeProjects(): Flow<List<Project>> = projects.observeAll()
     fun observeProject(id: Long): Flow<Project?> = projects.observeById(id)
     fun observeCharacters(projectId: Long): Flow<List<StoryCharacter>> = characters.observeForProject(projectId)
     fun observeNotes(projectId: Long): Flow<List<StoryNote>> = notes.observeForProject(projectId)
     fun observeScenes(projectId: Long): Flow<List<Scene>> = scenes.observeForProject(projectId)
+    fun observeProviders(): Flow<List<ProviderProfile>> = providers.observeAll()
 
     suspend fun getProject(id: Long): Project? = projects.getById(id)
+    suspend fun listProjects(): List<Project> = projects.listAll()
     suspend fun listCharacters(projectId: Long): List<StoryCharacter> = characters.listForProject(projectId)
     suspend fun listNotes(projectId: Long): List<StoryNote> = notes.listForProject(projectId)
+    suspend fun listScenes(projectId: Long): List<Scene> = scenes.listForProject(projectId)
+    suspend fun getScene(id: Long): Scene? = scenes.getById(id)
 
     suspend fun createProject(
         title: String,
@@ -84,6 +92,82 @@ class StoryRepository(private val db: AppDatabase) {
         )
     }
 
+    suspend fun addGeneratedScenes(projectId: Long, drafts: List<SceneDraft>) {
+        var order = scenes.maxOrder(projectId)
+        drafts.forEach { d ->
+            order += 1
+            scenes.insert(
+                Scene(
+                    projectId = projectId,
+                    orderIndex = order,
+                    title = d.title.trim().ifBlank { "Scene $order" },
+                    description = d.description.trim(),
+                    visualPrompt = d.visualPrompt.trim(),
+                    dialogue = d.dialogue.trim()
+                )
+            )
+        }
+    }
+
     suspend fun updateScene(item: Scene) = scenes.update(item)
     suspend fun deleteScene(item: Scene) = scenes.delete(item)
+
+    suspend fun clearMediaPath(path: String) {
+        scenes.clearImagePath(path)
+        scenes.clearAudioPath(path)
+    }
+
+    fun observeProviders(): Flow<List<ProviderProfile>> = providers.observeAll()
+
+    suspend fun providerCount(): Int = providers.count()
+    suspend fun listProviders(kind: String): List<ProviderProfile> = providers.listByKind(kind)
+    suspend fun getProvider(id: Long): ProviderProfile? = providers.getById(id)
+    suspend fun getActiveProvider(kind: String): ProviderProfile? = providers.getActive(kind)
+
+    suspend fun saveProvider(
+        id: Long,
+        name: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        kind: String
+    ) {
+        val cleanKind = if (kind == "image") "image" else "text"
+        val cleanName = name.trim().ifBlank { if (cleanKind == "image") "Image provider" else "Text provider" }
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val cleanModel = model.trim()
+        val enc = SecretBox.encrypt(apiKey.trim())
+        if (id == 0L) {
+            val shouldBeActive = providers.getActive(cleanKind) == null
+            providers.insert(
+                ProviderProfile(
+                    name = cleanName,
+                    baseUrl = cleanBase,
+                    model = cleanModel,
+                    apiKeyEnc = enc,
+                    kind = cleanKind,
+                    isActive = shouldBeActive
+                )
+            )
+        } else {
+            val existing = providers.getById(id) ?: return
+            providers.update(
+                existing.copy(
+                    name = cleanName,
+                    baseUrl = cleanBase,
+                    model = cleanModel,
+                    apiKeyEnc = enc,
+                    kind = cleanKind
+                )
+            )
+        }
+    }
+
+    suspend fun setActiveProvider(id: Long) {
+        val profile = providers.getById(id) ?: return
+        providers.clearActive(profile.kind)
+        providers.markActive(profile.id)
+    }
+
+    suspend fun deleteProvider(item: ProviderProfile) = providers.delete(item)
 }

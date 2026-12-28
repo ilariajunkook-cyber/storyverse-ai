@@ -12,6 +12,9 @@ interface ProjectDao {
     @Query("SELECT * FROM projects ORDER BY updatedAt DESC")
     fun observeAll(): Flow<List<Project>>
 
+    @Query("SELECT * FROM projects ORDER BY updatedAt DESC")
+    suspend fun listAll(): List<Project>
+
     @Query("SELECT * FROM projects WHERE id = :id")
     fun observeById(id: Long): Flow<Project?>
 
@@ -69,6 +72,12 @@ interface SceneDao {
     @Query("SELECT * FROM scenes WHERE projectId = :projectId ORDER BY orderIndex ASC")
     fun observeForProject(projectId: Long): Flow<List<Scene>>
 
+    @Query("SELECT * FROM scenes WHERE projectId = :projectId ORDER BY orderIndex ASC")
+    suspend fun listForProject(projectId: Long): List<Scene>
+
+    @Query("SELECT * FROM scenes WHERE id = :id")
+    suspend fun getById(id: Long): Scene?
+
     @Query("SELECT COALESCE(MAX(orderIndex), 0) FROM scenes WHERE projectId = :projectId")
     suspend fun maxOrder(projectId: Long): Int
 
@@ -80,4 +89,43 @@ interface SceneDao {
 
     @Delete
     suspend fun delete(item: Scene)
+
+    @Query("UPDATE scenes SET imagePath = '' WHERE imagePath = :path")
+    suspend fun clearImagePath(path: String)
+
+    @Query("UPDATE scenes SET audioPath = '' WHERE audioPath = :path")
+    suspend fun clearAudioPath(path: String)
+}
+
+@Dao
+interface ProviderDao {
+    @Query("SELECT * FROM provider_profiles ORDER BY createdAt ASC")
+    fun observeAll(): Flow<List<ProviderProfile>>
+
+    @Query("SELECT * FROM provider_profiles WHERE kind = :kind ORDER BY createdAt ASC")
+    suspend fun listByKind(kind: String): List<ProviderProfile>
+
+    @Query("SELECT * FROM provider_profiles WHERE id = :id")
+    suspend fun getById(id: Long): ProviderProfile?
+
+    @Query("SELECT * FROM provider_profiles WHERE kind = :kind AND isActive = 1 LIMIT 1")
+    suspend fun getActive(kind: String): ProviderProfile?
+
+    @Query("SELECT COUNT(*) FROM provider_profiles")
+    suspend fun count(): Int
+
+    @Query("UPDATE provider_profiles SET isActive = 0 WHERE kind = :kind")
+    suspend fun clearActive(kind: String)
+
+    @Query("UPDATE provider_profiles SET isActive = 1 WHERE id = :id")
+    suspend fun markActive(id: Long)
+
+    @Insert
+    suspend fun insert(item: ProviderProfile): Long
+
+    @Update
+    suspend fun update(item: ProviderProfile)
+
+    @Delete
+    suspend fun delete(item: ProviderProfile)
 }

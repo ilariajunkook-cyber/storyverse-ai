@@ -1,5 +1,6 @@
 package com.storyverse.ai.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -79,5 +80,21 @@ data class Scene(
     val title: String,
     val description: String = "",
     val status: String = "draft",
+    @ColumnInfo(defaultValue = "''") val visualPrompt: String = "",
+    @ColumnInfo(defaultValue = "''") val dialogue: String = "",
+    @ColumnInfo(defaultValue = "''") val imagePath: String = "",
+    @ColumnInfo(defaultValue = "''") val audioPath: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "provider_profiles")
+data class ProviderProfile(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val baseUrl: String,
+    val model: String,
+    val apiKeyEnc: String = "",
+    val kind: String = "text",
+    val isActive: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 )

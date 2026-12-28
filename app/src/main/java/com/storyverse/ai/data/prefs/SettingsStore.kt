@@ -28,7 +28,8 @@ data class AppSettings(
     val model: String = DEFAULT_MODEL,
     val apiKey: String = "",
     val language: String = "ar",
-    val themeMode: String = "system"
+    val themeMode: String = "system",
+    val imageSource: String = "pollinations"
 ) {
     val isLocalEndpoint: Boolean
         get() {
@@ -52,6 +53,7 @@ class SettingsStore(private val context: Context) {
         val API_KEY_ENC = stringPreferencesKey("api_key_enc")
         val LANGUAGE = stringPreferencesKey("language")
         val THEME = stringPreferencesKey("theme_mode")
+        val IMAGE_SOURCE = stringPreferencesKey("image_source")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data
@@ -63,7 +65,8 @@ class SettingsStore(private val context: Context) {
                 model = p[Keys.MODEL] ?: DEFAULT_MODEL,
                 apiKey = SecretBox.decrypt(p[Keys.API_KEY_ENC] ?: ""),
                 language = p[Keys.LANGUAGE] ?: "ar",
-                themeMode = p[Keys.THEME] ?: "system"
+                themeMode = p[Keys.THEME] ?: "system",
+                imageSource = p[Keys.IMAGE_SOURCE] ?: "pollinations"
             )
         }
         .flowOn(Dispatchers.IO)
@@ -86,5 +89,9 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setTheme(mode: String) {
         context.dataStore.edit { it[Keys.THEME] = mode }
+    }
+
+    suspend fun setImageSource(source: String) {
+        context.dataStore.edit { it[Keys.IMAGE_SOURCE] = source }
     }
 }

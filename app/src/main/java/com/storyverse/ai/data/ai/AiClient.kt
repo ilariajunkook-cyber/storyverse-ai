@@ -1,6 +1,7 @@
 package com.storyverse.ai.data.ai
 
-import com.storyverse.ai.data.prefs.AppSettings
+import com.storyverse.ai.data.db.ProviderProfile
+import com.storyverse.ai.data.prefs.SecretBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -41,6 +42,17 @@ data class ChatResponse(
     val error: ApiErrorBody? = null
 )
 
+fun isLocalEndpoint(baseUrl: String): Boolean {
+    val b = baseUrl.lowercase()
+    return b.contains("localhost") || b.contains("127.0.0.1") ||
+        b.contains("10.0.2.2") || b.contains("192.168.") || b.contains("0.0.0.0")
+}
+
+fun isProviderReady(provider: ProviderProfile): Boolean {
+    if (provider.baseUrl.isBlank() || provider.model.isBlank()) return false
+    return SecretBox.decrypt(provider.apiKeyEnc).isNotBlank() || isLocalEndpoint(provider.baseUrl)
+}
+
 /**
  * Minimal OpenAI-compatible chat completions client. Works with Gemini's OpenAI endpoint,
  * Groq, OpenRouter free models, OpenAI and local servers (Ollama, LM Studio, ...).
@@ -59,19 +71,20 @@ class AiClient {
         .build()
 
     suspend fun chat(
-        settings: AppSettings,
+        provider: ProviderProfile,
         messages: List<ApiMessage>,
         maxTokens: Int = 2048,
         temperature: Double = 0.8
     ): String = withContext(Dispatchers.IO) {
-        val base = settings.baseUrl.trim().trimEnd('/')
+        val base = provider.baseUrl.trim().trimEnd('/')
         if (base.isEmpty()) throw AiException("Base URL is empty")
-        if (settings.model.isBlank()) throw AiException("Model is empty")
+        if (provider.model.isBlank()) throw AiException("Model is empty")
+        val apiKey = SecretBox.decrypt(provider.apiKeyEnc).trim()
 
         val endpoint = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
         val payload = json.encodeToString(
             ChatRequest(
-                model = settings.model.trim(),
+                model = provider.model.trim(),
                 messages = messages,
                 temperature = temperature,
                 maxTokens = maxTokens
@@ -83,8 +96,8 @@ class AiClient {
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .header("Accept", "application/json")
 
-        if (settings.apiKey.isNotBlank()) {
-            builder.header("Authorization", "Bearer ${settings.apiKey.trim()}")
+        if (apiKey.isNotBlank()) {
+            builder.header("Authorization", "Bearer $apiKey")
         }
         if (base.contains("openrouter.ai")) {
             builder.header("HTTP-Referer", "https://storyverse.ai")
